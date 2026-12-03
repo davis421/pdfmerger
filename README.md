@@ -21,12 +21,19 @@ Makes next term's DHCR renewal lease form (RTP-8), lease rider (RA-LR1, Section 
 rent rider for a rent-stabilized apartment. Open it from the link at the top of the merger page, or go to
 `/renew.html`. Nothing is uploaded or saved.
 
-1. Drop the current term's three files: RTP-8, DHCR rider and PREF rider (PDF or Word).
+1. Drop the current lease: one PDF is enough. The airSlate renewal packet (RTP-8 copies, PREF rider, DHCR rider)
+   is read in one go, and so is a scan of it. The three forms can also be dropped as separate files (PDF or Word).
 2. The page reads the tenant, address, owner, lease dates, legal rent, preferential rent, deposit and
    sprinkler answer from them, works out next term with the RGB rates, and lists each item.
    Where the files disagree it says so.
 3. Check each item and click **Approve** (edit it first if it's wrong). Changing anything unapproves it.
 4. When every item is approved, click **Download 3 files**.
+
+**Scans.** A page with no text (a scanned picture) is read by an OCR engine that is built into the page, so nothing is
+uploaded. It lines the scan up with the blank DHCR form and reads the boxes. Printed type reads well. Handwriting often
+doesn't: any dollar amount that isn't read cleanly (with cents) is left blank to type in, never guessed. A scan that never
+shows a form title (for example a 1-page signed lease) is left for typing in. Reading a scan takes about half a minute.
+The engine files are in `vendor/ocr/`; `build.ps1` inlines them into `docs/renew.html`. They must never be loaded from the internet.
 
 The RGB rates are built into the page (`RGB` in `src/renew.html`). Each June, add the new order and
 rebuild. Until then, renewals starting after the last order are offered with the "rate unknown" box checked.
@@ -49,6 +56,7 @@ The blank forms are DHCR's June 2026 versions; when DHCR revises a form, replace
 | `src/renew.html` | RS Renewal Forms page. |
 | `vendor/forms/` | Blank DHCR RTP-8 and RA-LR1 (base64) and the PREF rider Word template. |
 | `vendor/` | pdf-lib 1.17.1 (MIT) and pdf.js 3.11.174 (Apache-2.0), from cdnjs. |
+| `vendor/ocr/` | Scan reading for the renewal page: tesseract.js 5.1.1 and tesseract.js-core 5.1.1 (`tesseract-core-simd-lstm.wasm.js` only), Apache-2.0, from npm; English data `eng.traineddata.gz` (4.0.0_best_int, the one tesseract.js 5 uses) from `@tesseract.js-data/eng` 1.0.0, as base64. |
 | `build.ps1` | Inlines `vendor/` into `src/app.html` and writes `docs/index.html`. |
 | `docs/` | What GitHub Pages serves. `index.html` is generated, don't edit it by hand. `CNAME` holds the custom domain. |
 

@@ -124,10 +124,10 @@ button:disabled{opacity:.35;cursor:default}
   <section class="card">
     <div class="chead"><span class="num">1</span><h2>Current term's forms</h2><button type="button" id="clear" hidden>Start over</button></div>
     <div class="cbody">
-      <div id="drop" tabindex="0" role="button" aria-label="Add the current term's forms">
+      <div id="drop" tabindex="0" role="button" aria-label="Add the current lease">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
-        <strong>Drop the 3 files from the current term</strong>
-        <span>RTP-8, DHCR lease rider and PREF rider (PDF or Word)</span>
+        <strong>Drop the current lease (one PDF)</strong>
+        <span>The renewal packet, or a scan of it. Or drop the RTP-8, DHCR lease rider and PREF rider as separate files (PDF or Word).</span>
       </div>
       <input id="picker" type="file" multiple accept=".pdf,.docx,application/pdf" hidden>
       <ul class="docs" id="docs"></ul>
@@ -148,7 +148,7 @@ button:disabled{opacity:.35;cursor:default}
 
 <div class="bar">
   <div class="in">
-    <span class="meta" id="barinfo">Drop the current term's 3 files to start.</span>
+    <span class="meta" id="barinfo">Drop the current lease to start.</span>
     <button type="button" id="dl" class="primary" disabled>Download 3 files</button>
     <div id="status" role="status"></div>
   </div>
@@ -157,6 +157,10 @@ button:disabled{opacity:.35;cursor:default}
 <script>/*@@PDFLIB@@*/</script>
 <script>/*@@PDFJS@@*/</script>
 <script id="pdfjs-worker" type="text/plain">/*@@PDFJSWORKER@@*/</script>
+<script>/*@@OCRLIB@@*/</script>
+<script id="ocr-worker" type="text/plain">/*@@OCRWORKER@@*/</script>
+<script id="ocr-core" type="text/plain">/*@@OCRCORE@@*/</script>
+<script id="ocr-eng" type="text/plain">/*@@OCRENG@@*/</script>
 <script>const FORMS = /*@@FORMS@@*/;</script>
 <script>
 'use strict';
@@ -233,22 +237,55 @@ function h(tag, attrs, ...kids) {
 
 // ---------- reading the current term's forms ----------
 const b64bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const MAX_TEXT_PAGES = 40, MAX_PICTURE_PAGES = 20;
+// every field widget, with its page (a packet can hold two RTP-8 copies with the same field names)
+async function fieldList(pdf) {
+  const out = [];
+  try {
+    for (const [n, arr] of Object.entries(await pdf.getFieldObjects() || {}))
+      for (const w of arr) if (w.type) out.push({ name: n, value: w.value, type: w.type, rect: w.rect, page: w.page });
+  } catch {}
+  return out;
+}
+function fieldsObj(list, page0 = null) {   // name -> the widget with a value (page renumbered from page0 if given)
+  const f = {};
+  for (const w of list) {
+    const filled = w.value != null && w.value !== '' && w.value !== 'Off';
+    if (!f[w.name] || filled && !f[w.name].filled) f[w.name] = { value: w.value, type: w.type, rect: w.rect, page: page0 == null ? w.page : w.page - page0, filled };
+  }
+  return f;
+}
+const textItems = tc => tc.items.map(t => ({ s: t.str, x: t.transform[4], y: t.transform[5], w: t.width, h: t.height || Math.abs(t.transform[3]) || 8 }));
 async function pdfInfo(bytes) {
   const pdf = await pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
-  const fields = {};
-  try {
-    for (const [n, arr] of Object.entries(await pdf.getFieldObjects() || {})) {
-      const w = arr.find(x => x.value != null && x.value !== '' && x.value !== 'Off') || arr[0];
-      fields[n] = { value: w.value, type: w.type, rect: w.rect, page: w.page };
-    }
-  } catch {}
-  const pages = [];
-  for (let i = 1; i <= Math.min(pdf.numPages, 14); i++) {
-    const tc = await (await pdf.getPage(i)).getTextContent();
-    pages.push(tc.items.map(t => ({ s: t.str, x: t.transform[4], y: t.transform[5] })));
+  const fields = fieldsObj(await fieldList(pdf));
+  const pages = [], sizes = [];
+  for (let i = 1; i <= Math.min(pdf.numPages, MAX_TEXT_PAGES); i++) {
+    const page = await pdf.getPage(i), vp = page.getViewport({ scale: 1 });
+    pages.push(textItems(await page.getTextContent())); sizes.push({ w: vp.width, h: vp.height });
   }
   await pdf.destroy();
-  return { fields, pages, text: pages.map(p => p.map(t => t.s).join(' ')).join('\n') };
+  return { fields, pages, sizes, text: pages.map(p => p.map(t => t.s).join(' ')).join('\n') };
+}
+// A page of a blank DHCR form: field boxes, printed text, and its words (anchors = 6+ letters, printed once on the page)
+const norm = s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+const blanks = {};
+async function blankPage(form, n) {
+  if (!blanks[form]) {
+    const b = await pdfInfo(b64bytes(FORMS[form]));
+    blanks[form] = b.pages.map((items, i) => {
+      const words = [];
+      for (const t of items) for (const m of t.s.matchAll(/\S+/g)) {
+        const k = norm(m[0]); if (!k) continue;
+        const len = t.s.length || 1;
+        words.push({ s: m[0], k, x: t.x + t.w * m.index / len, w: t.w * m[0].length / len, y: t.y, h: t.h });
+      }
+      const count = {}; for (const w of words) count[w.k] = (count[w.k] || 0) + 1;
+      return { rects: Object.entries(b.fields).filter(([, x]) => x.page === i && x.rect), text: new Set(items.map(t => `${t.s.trim()}@${Math.round(t.x)},${Math.round(t.y)}`)),
+        words, anchors: words.filter(w => w.k.length >= 6 && count[w.k] === 1), size: b.sizes[i] };
+    });
+  }
+  return blanks[form][n];
 }
 async function docxText(bytes) {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), td = new TextDecoder();
@@ -270,30 +307,57 @@ async function docxText(bytes) {
   }
   throw new Error('no document text');
 }
-// RTP-8 values by field name; for older versions or flattened copies, by position on the current blank form
-let blankRtp8 = null;
-async function rtp8Get(info) {
+// Text on a page that isn't printed on the blank form (filled-in values), as points to test against the blank's field boxes
+function filledItems(info, blank) {
+  const items = [];
+  for (const x of Object.values(info.fields)) if (x.page === 0 && x.rect && x.value && x.value !== 'Off')
+    items.push({ s: x.type === 'checkbox' ? 'X' : String(x.value), x: (x.rect[0] + x.rect[2]) / 2, y: (x.rect[1] + x.rect[3]) / 2 });
+  for (const t of info.pages[0] || []) {
+    const s = t.s.trim();
+    if (s && !blank.text.has(`${s}@${Math.round(t.x)},${Math.round(t.y)}`)) items.push({ s, x: t.x + 1, y: t.y + 2 });
+  }
+  return items;
+}
+// RTP-8 boxes that hold dollar amounts: from a scan they must read cleanly (confidence 70+, with cents) or stay blank
+const RTP8_MONEY = new Set(['legal rent', 'new legal rent1', 'new legal rent2', '1 year lease', '2 year lease', 'Current Deposit', 'Additional Deposit Required  1 year lease',
+  'Additional Deposit Required  2 year lease', 'air conditioner charges', 'appliance charges', '421a (2.2%)', 'Other2', 'reduced monthly rent', 'for a 1 year renewal', 'for a 2 year renewal']);
+function scanMoney(hit) {
+  const words = hit.filter(i => !/^[$S]$/.test(i.s));
+  if (!words.length || words.some(i => !(i.conf >= 70))) return null;
+  const parts = words.map(i => i.s).join(' ').split('/').map(p => p.trim().replace(/^[$S](?=\d)/, ''));
+  return parts.every(p => /^(\d{1,3}(,\d{3})+|\d+)\.\d{2}$/.test(p)) ? parts.join(' / ') : null;
+}
+const gap = (i, r) => Math.hypot(Math.max(r[0] - i.x, 0, i.x - r[2]), Math.max(r[1] - i.y, 0, i.y - r[3]));
+function posFields(items, rects, slop, money = new Set()) {
+  const g = {}, scan = items.some(i => i.conf != null || i.ink);
+  // a scanned word belongs only to the nearest text box within reach (the slop is wide, and stacked boxes would share words)
+  const owner = new Map();
+  if (scan) for (const i of items) if (!i.ink) {
+    let best = null, d = Infinity;
+    for (const [n, x] of rects) if (x.type !== 'checkbox') { const e = gap(i, x.rect); if (e <= slop && e < d) { d = e; best = n; } }
+    owner.set(i, best);
+  }
+  for (const [n, x] of rects) {
+    const r = x.rect, box = items.filter(i => i.x >= r[0] - slop && i.x <= r[2] + slop && i.y >= r[1] - slop && i.y <= r[3] + slop && (!owner.has(i) || owner.get(i) === n)).sort((a, b) => a.x - b.x);
+    if (x.type === 'checkbox') { if (scan ? box.some(i => i.ink) : box.length) g[n] = true; continue; }
+    // text from a scan: skip marks read with very low confidence and anything inside a check box (dollar amounts keep the strict rule)
+    const hit = box.filter(i => !i.ink && (!scan || money.has(n) || i.conf >= 40 && !rects.some(([, c]) => c.type === 'checkbox' && gap(i, c.rect) === 0)));
+    if (!hit.length) continue;
+    const s = scan && money.has(n) ? scanMoney(hit) : hit.map(i => i.s).join(' ').replace(/^\$\s*/, '').trim();
+    if (s != null) g[n] = s;
+  }
+  return g;
+}
+// RTP-8 values by field name; for older versions, flattened copies and airSlate packets, by position on the current blank form.
+// A scan passes info.items: its words already lined up with the blank form (see scanItems).
+async function rtp8Get(info, slop = 3) {
   const f = info.fields, g = {};
   if ('new legal rent1' in f) {
     for (const [n, x] of Object.entries(f)) g[n] = x.type === 'checkbox' ? !!x.value && x.value !== 'Off' : String(x.value ?? '');
     return g;
   }
-  if (!blankRtp8) {
-    const b = await pdfInfo(b64bytes(FORMS.rtp8));
-    blankRtp8 = { rects: Object.entries(b.fields).filter(([, x]) => x.page === 0 && x.rect), text: new Set(b.pages[0].map(t => `${t.s.trim()}@${Math.round(t.x)},${Math.round(t.y)}`)) };
-  }
-  const items = [];
-  for (const x of Object.values(f)) if (x.page === 0 && x.rect && x.value && x.value !== 'Off')
-    items.push({ s: x.type === 'checkbox' ? 'X' : String(x.value), x: (x.rect[0] + x.rect[2]) / 2, y: (x.rect[1] + x.rect[3]) / 2 });
-  for (const t of info.pages[0] || []) {
-    const s = t.s.trim();
-    if (s && !blankRtp8.text.has(`${s}@${Math.round(t.x)},${Math.round(t.y)}`)) items.push({ s, x: t.x + 1, y: t.y + 2 });
-  }
-  for (const [n, x] of blankRtp8.rects) {
-    const r = x.rect, hit = items.filter(i => i.x >= r[0] - 3 && i.x <= r[2] + 3 && i.y >= r[1] - 3 && i.y <= r[3] + 3).sort((a, b) => a.x - b.x);
-    if (hit.length) g[n] = x.type === 'checkbox' ? true : hit.map(i => i.s).join(' ').replace(/^\$\s*/, '').trim();
-  }
-  return g;
+  const blank = await blankPage('rtp8', 0);
+  return posFields(info.items || filledItems(info, blank), blank.rects, slop, RTP8_MONEY);
 }
 // A rent box with two amounts ("3,296.28 / 3,401.76", a hand-written step) means the later one was in effect at the end of the term
 const rentOf = s => amtOf(String(s ?? '').split(/\/|\bthen\b/i).pop());
@@ -352,20 +416,213 @@ function parsePref(text) {
   d.note = (L ? `legal ${usd(d.legal1)} / ${usd(d.legal2)}` : 'legal rent not found') + (P ? `, pref ${usd(d.pref1)} / ${usd(d.pref2)}` : d.stepped ? ', stepped pref amounts' : '');
   return d;
 }
-async function readDoc(file) {
+// ---------- scans: OCR inside the page (tesseract.js, vendor/ocr/), only for pages with no text ----------
+// One engine for the whole visit. Its worker, core and English data are inlined by build.ps1; nothing is fetched.
+const OCR = { starts: 0, broken: false };   // starts: how many times the engine was booted (tests check digital files leave it at 0)
+let ocrJob = null;
+const OCR_SHIM = `(() => {   // answer the worker's request for the language file from the bytes in the page; refuse anything from the internet
+  const real = self.fetch && self.fetch.bind(self);
+  self.fetch = (u, o) => {
+    u = String(u && u.url || u);
+    if (/(^|\\/)eng\\.traineddata\\.gz$/.test(u)) return Promise.resolve(new Response(Uint8Array.from(atob(OCR_ENG_GZ_B64), c => c.charCodeAt(0))));
+    if (/^(data|blob):/.test(u) && real) return real(u, o);
+    return Promise.reject(new Error('Blocked: this page loads nothing from the internet (' + u.slice(0, 60) + ')'));
+  };
+})();\n`;
+function ocrEngine() {
+  if (!ocrJob) {
+    OCR.starts++;
+    ocrJob = (async () => {
+      const t = id => document.getElementById(id).textContent;
+      const url = URL.createObjectURL(new Blob(['const OCR_ENG_GZ_B64 = "', t('ocr-eng').trim(), '";\n', OCR_SHIM, t('ocr-core'), '\n;\n', t('ocr-worker')], { type: 'text/javascript' }));
+      let timer;
+      const worker = await Promise.race([
+        // langPath is only a name the shim recognizes; gzip: true is the worker's own option (it asks for eng.traineddata.gz)
+        Tesseract.createWorker('eng', 1, { workerPath: url, workerBlobURL: false, langPath: 'in-page', gzip: true, cacheMethod: 'none' }),
+        new Promise((_, no) => { timer = setTimeout(() => no(new Error('the OCR engine did not start')), 120000); })]);
+      clearTimeout(timer);
+      await worker.setParameters({ tessedit_pageseg_mode: '6' });   // one block of text
+      return worker;
+    })().catch(e => { OCR.broken = true; console.warn('OCR unavailable:', e); return null; });
+  }
+  return ocrJob;
+}
+async function renderPage(page, rot) {
+  const base = page.getViewport({ scale: 1 }), scale = 2000 / Math.max(base.width, base.height);
+  const vp = page.getViewport({ scale, rotation: (page.rotate + rot) % 360 });
+  const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  return { c, ctx, scale, W: c.width, H: c.height };
+}
+function inkShare(ctx, x0, y0, x1, y1, step = 1) {   // share of dark pixels in a pixel box
+  x0 = Math.max(0, Math.round(x0)); y0 = Math.max(0, Math.round(y0));
+  const w = Math.min(ctx.canvas.width, Math.round(x1)) - x0, h = Math.min(ctx.canvas.height, Math.round(y1)) - y0;
+  if (w < 1 || h < 1) return 0;
+  const d = ctx.getImageData(x0, y0, w, h).data; let dark = 0, n = 0;
+  for (let i = 0; i < d.length; i += 4 * step) { n++; if (d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11 < 140) dark++; }
+  return dark / n;
+}
+const TITLES = { rtp8: /OFFER TO TENANT/i, pref: /PREFERENTIAL RENT RIDER/i, rider: /RA-?LR[1Il]\b/ };
+const titleHits = t => Object.values(TITLES).filter(r => r.test(t)).length;
+// OCR one picture page at a rotation: words as { s, x, y, x1, y1, conf } in points (origin bottom-left), plus the page text.
+// Dollar amounts read below confidence 70 are masked in the text so the parsers can't use them; an S read in front of an amount becomes $.
+async function ocrPage(page, rot) {
+  const r = await renderPage(page, rot);
+  if (inkShare(r.ctx, 0, 0, r.W, r.H, 7) < 0.0005) return { blank: true };   // nothing on the page: don't start the engine
+  const worker = await ocrEngine();
+  if (!worker) return { failed: true };
+  const { data } = await worker.recognize(r.c, {}, { text: true, blocks: true, hocr: false, tsv: false });
+  const k = 1 / r.scale, words = [];
+  const lines = (data.lines || []).map(l => l.words.map(w => {
+    const s = w.text.replace(/^S(?=\d{1,3}(?:,\d{3})*\.\d{2}(?!\d))/, '$'), conf = w.confidence;
+    words.push({ s, conf, x: w.bbox.x0 * k, x1: w.bbox.x1 * k, y: (r.H - w.bbox.y1) * k, y1: (r.H - w.bbox.y0) * k });
+    return conf < 70 && /\d\.\d\d/.test(s) ? '[unclear]' : s;
+  }).join(' '));
+  return { words, text: lines.join('\n'), rot, r, size: { w: r.W * k, h: r.H * k } };
+}
+const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+// Line a scan up with a blank form page: match anchor words, then scale and offset per axis (median; the axes are already straight)
+function lineUp(scan, blank) {
+  const seen = {}; for (const w of scan.words) { const k = norm(w.s); seen[k] = (seen[k] || 0) + 1; }
+  const A = new Map(blank.anchors.map(a => [a.k, a]));
+  const pairs = scan.words.filter(w => w.conf >= 60 && seen[norm(w.s)] === 1 && A.has(norm(w.s))).map(w => [w, A.get(norm(w.s))]);
+  if (pairs.length < 6) return null;
+  const spread = k => Math.max(...pairs.map(p => p[1][k])) - Math.min(...pairs.map(p => p[1][k]));
+  if (spread('y') < blank.size.h * 0.35 || spread('x') < blank.size.w * 0.25) return null;
+  const ratio = k => { const r = []; for (let i = 0; i < pairs.length; i++) for (let j = i + 1; j < pairs.length; j++) { const d = pairs[i][0][k] - pairs[j][0][k]; if (Math.abs(d) > 40) r.push((pairs[i][1][k] - pairs[j][1][k]) / d); } return r.length >= 5 ? median(r) : NaN; };
+  const sx = ratio('x'), sy = ratio('y');
+  if (!(sx > 0.4 && sx < 3 && sy > 0.4 && sy < 3) || Math.abs(sx / sy - 1) > 0.08) return null;
+  const ox = median(pairs.map(([o, b]) => b.x - sx * o.x)), oy = median(pairs.map(([o, b]) => b.y - sy * o.y));
+  // check: most anchors land near their place on the blank form
+  const near = pairs.filter(([o, b]) => Math.abs(sx * o.x + ox - b.x) < 8 && Math.abs(sy * o.y + oy - b.y) < 6).length;
+  return near >= 6 && near >= pairs.length / 2 ? { sx, sy, ox, oy } : null;
+}
+// The scan's filled-in words in blank-form coordinates (printed words dropped), plus an "ink" mark for each checked box
+function scanItems(scan, blank) {
+  const T = lineUp(scan, blank);
+  if (!T) return null;
+  const items = [];
+  for (const w of scan.words) {
+    if (!/[A-Za-z0-9$\/]/.test(w.s)) continue;
+    const b = [w.x * T.sx + T.ox, w.y * T.sy + T.oy, w.x1 * T.sx + T.ox, w.y1 * T.sy + T.oy], area = Math.max(1, (b[2] - b[0]) * (b[3] - b[1]));
+    const k = norm(w.s);
+    const printed = blank.words.some(p => {
+      if (p.k === k && Math.abs(p.x - b[0]) < 20 && Math.abs(p.y - b[1]) < 8) return true;   // the same word printed here on the blank form
+      const ox = Math.min(b[2], p.x + p.w) - Math.max(b[0], p.x), oy = Math.min(b[3], p.y + p.h * 0.8) - Math.max(b[1], p.y - p.h * 0.2);
+      return ox > 0 && oy > 0 && ox * oy > area * 0.4;
+    });
+    const s = w.s.replace(/^[{}\[\]|]+|[{}\[\]|]+$/g, '');   // box edges read as brackets
+    if (!printed && s) items.push({ s, conf: w.conf, x: b[0] + 1, y: b[1] + 2 });
+  }
+  const { ctx, scale, H } = scan.r || {};
+  if (ctx) for (const [, f] of blank.rects) if (f.type === 'checkbox') {
+    const [x0, y0, x1, y1] = f.rect, ix = (x1 - x0) * 0.3, iy = (y1 - y0) * 0.3;
+    const px = x => (x - T.ox) / T.sx * scale, py = y => H - (y - T.oy) / T.sy * scale;
+    if (inkShare(ctx, px(x0 + ix), py(y1 - iy), px(x1 - ix), py(y0 + iy)) > 0.12) items.push({ s: 'X', ink: true, x: (x0 + x1) / 2, y: (y0 + y1) / 2 });
+  }
+  return items;
+}
+
+// ---------- one PDF: a packet (RTP-8 copies, PREF rider, DHCR rider), a single form, or a scan of either ----------
+// A page starts a form when it has that form's title: "OFFER TO TENANT" (RTP-8 front), "PREFERENTIAL RENT RIDER", or "RA-LR1" (DHCR rider,
+// which then runs to the end). Other pages continue the form before them (the RTP-8 back mentions the lease rider but is still the RTP-8).
+const SECTION2 = /Print\s*Name\s*of\s*Tenant|Lease\s*Start\s*Date/i;   // the rider page with names, address and dates
+async function readPdf(bytes, say) {
+  const pdf = await pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
+  try {
+    const fields = await fieldList(pdf), groups = [];
+    let cur = null, rot = null, textPages = 0, pictures = 0, scanned = false, engineFailed = false;
+    const done = () => ['rtp8', 'pref'].every(k => groups.some(g => g.kind === k)) && groups.some(g => g.kind === 'rider' && g.sec2);
+    for (let i = 0; i < pdf.numPages && !done(); i++) {
+      const page = await pdf.getPage(i + 1), items = textItems(await page.getTextContent()), pf = fields.filter(f => f.page === i);
+      let text = items.map(t => t.s).join(' '), scan = null;
+      if (text.trim() || pf.length) { if (++textPages > MAX_TEXT_PAGES) break; }
+      else {
+        if (++pictures > MAX_PICTURE_PAGES || engineFailed) break;
+        say(`Reading the scan… page ${i + 1}`);
+        if (rot == null) {   // first picture page: pick the rotation that shows the most form titles
+          let best = null;
+          for (const r of [0, 90, 180, 270]) {
+            const s = await ocrPage(page, r);
+            if (s.blank || s.failed) { best = s; break; }
+            s.score = titleHits(s.text) * 1e6 + s.words.filter(w => w.conf >= 80).length;
+            if (!best || s.score > best.score) best = s;
+            if (titleHits(s.text)) break;
+          }
+          scan = best;
+          if (scan.words) rot = scan.rot;
+        } else scan = await ocrPage(page, rot);
+        if (scan.failed) { engineFailed = true; break; }
+        if (scan.blank) continue;
+        text = scan.text; scanned = true;
+      }
+      const has = n => pf.some(f => f.name === n);
+      const kind = has('new legal rent1') || TITLES.rtp8.test(text) ? 'rtp8' : TITLES.pref.test(text) ? 'pref'
+        : cur?.kind !== 'rider' && (TITLES.rider.test(text) || has('Lease Start Date')) ? 'rider' : null;
+      if (kind) groups.push(cur = { kind, pages: [] });
+      if (!cur) continue;
+      const p = { i, items, text, scan: scan?.words ? scan : null, fields: pf };
+      if (p.scan && (cur.kind !== 'rtp8' || cur.pages.length)) delete p.scan.r;   // only an RTP-8 front keeps its picture (check boxes)
+      cur.pages.push(p);
+      if (cur.kind === 'rider' && !cur.sec2 && (SECTION2.test(text) || has('Lease Start Date'))) cur.sec2 = p;
+    }
+    const parts = [], r8 = [];
+    for (const g of groups) {
+      const data = g.kind === 'rtp8' ? await readRtp8(g) : g.kind === 'rider' ? await readRider(g) : parsePref(g.pages.map(p => p.text).join('\n'));
+      if (g.pages.some(p => p.scan)) data.note += ', read from a scan — check every line';
+      if (g.kind === 'rtp8') r8.push(data);
+      else if (!parts.some(x => x.kind === g.kind)) parts.push({ kind: g.kind, data });
+    }
+    // two RTP-8 copies: keep the one with more dollar amounts filled in (the first if they tie); never mix them
+    const filled = d => ['legal1', 'legal2', 'pref1', 'pref2', 'dep', 'add1', 'add2', 'ac', 'appl', 't421', 'oth', 'scrie'].filter(k => d[k] != null).length;
+    if (r8.length) parts.unshift({ kind: 'rtp8', data: r8.reduce((a, b) => filled(b) > filled(a) ? b : a) });
+    if (parts.length) return { parts };
+    if (pictures || engineFailed) return { error: 'No readable text, probably a scan. Its details will need to be typed in below.' };
+    return { error: 'Not an RTP-8, DHCR rider or PREF rider.' };
+  } finally { await pdf.destroy(); }
+}
+async function readRtp8(g) {
+  const front = g.pages[0];
+  // the step addendum (if any) is read from its own page; the RTP-8 back is not fed to the parser
+  const text = [front, ...g.pages.filter(p => /ADDENDUM TO RENEWAL LEASE FORM/i.test(p.text))].map(p => p.text).join('\n');
+  let v;
+  if (front.scan) {
+    const items = scanItems(front.scan, await blankPage('rtp8', 0));
+    v = items ? await rtp8Get({ fields: {}, items }, 12) : {};
+  } else {
+    const info = { fields: fieldsObj(front.fields, front.i), pages: [front.items] };
+    v = await rtp8Get(info);
+    const amounts = x => ['new legal rent1', 'new legal rent2', '1 year lease', '2 year lease'].some(n => x[n]);
+    if (!('new legal rent1' in info.fields) && !amounts(v)) v = await rtp8Get(info, 12);   // no fields and slop 3 missed the amounts
+  }
+  return parseRtp8(v, text);
+}
+async function readRider(g) {
+  const fl = g.pages.flatMap(p => p.fields);
+  const p = g.sec2 || g.pages[0], info = { fields: fieldsObj(fl), text: p.text };
+  if (!('Lease Start Date' in info.fields)) {   // no form fields: read the names, address and dates by position on the blank rider
+    const blank = await blankPage('ralr1', 3);
+    let v = {};
+    if (p.scan) v = g.sec2 ? posFields(scanItems(p.scan, blank) || [], blank.rects, 12) : {};
+    else {
+      const items = filledItems({ fields: {}, pages: [p.items] }, blank);
+      v = posFields(items, blank.rects, 3);
+      if (!v['Lease Start Date'] && !v['Print Name of Tenants']) v = posFields(items, blank.rects, 12);
+    }
+    for (const [n, s] of Object.entries(v)) info.fields[n] = { value: s };
+  }
+  return parseRider(info);
+}
+async function readDoc(file, say = () => {}) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
     const t = await docxText(bytes);
-    if (/PREFERENTIAL RENT/i.test(t)) return { kind: 'pref', data: parsePref(t) };
+    if (/PREFERENTIAL RENT/i.test(t)) return { parts: [{ kind: 'pref', data: parsePref(t) }] };
     return { error: 'This Word file isn\'t a PREF rider.' };
   }
-  const info = await pdfInfo(bytes);
-  // the RTP-8's instructions mention the lease rider, so check for the RTP-8 first
-  if ('new legal rent1' in info.fields || /OFFER TO TENANT TO RENEW/i.test(info.text)) return { kind: 'rtp8', data: parseRtp8(await rtp8Get(info), info.text) };
-  if ('Lease Start Date' in info.fields || /LEASE Rider For Rent Stabilized/i.test(info.text)) return { kind: 'rider', data: parseRider(info) };
-  if (/PREFERENTIAL RENT RIDER/i.test(info.text)) return { kind: 'pref', data: parsePref(info.text) };
-  if (!info.text.trim()) return { error: 'No readable text, probably a scan. Its details will need to be typed in below.' };
-  return { error: 'Not an RTP-8, DHCR rider or PREF rider.' };
+  return readPdf(bytes, say);
 }
 
 // ---------- suggestions: what the forms say, earlier sources win, disagreements flagged ----------
@@ -612,7 +869,7 @@ function showDocs() {
     const d = have(k);
     return h('li', {}, h('span', { class: 'kind' + (d ? '' : ' miss') }, d ? '✓ ' + label : label), d ? h('b', { title: d.name }, d.name) : null, h('span', { class: 'what' }, d ? d.data.note : 'not added yet'));
   });
-  for (const d of docs.filter(d => d.error || d.reading)) rows.push(h('li', {}, h('span', { class: 'kind miss' }, d.reading ? 'Reading…' : '✗'), h('b', { title: d.name }, d.name), h('span', { class: 'what' + (d.error ? ' err' : '') }, d.error || '')));
+  for (const d of docs.filter(d => d.error || d.reading)) rows.push(h('li', {}, h('span', { class: 'kind miss' }, d.reading ? 'Reading…' : '✗'), h('b', { title: d.name }, d.name), h('span', { class: 'what' + (d.error ? ' err' : '') }, d.error || d.what || '')));
   $('#docs').replaceChildren(...rows);
   $('#clear').hidden = !docs.length;
 }
@@ -620,9 +877,13 @@ async function addDocs(files) {
   for (const file of files) {
     const d = { name: file.name, reading: true };
     docs.push(d); showDocs();
-    try { Object.assign(d, await readDoc(file)); } catch (e) { d.error = 'Couldn\'t read this file: ' + e.message; }
+    let res;
+    try { res = await readDoc(file, msg => { d.what = msg; showDocs(); }); } catch (e) { res = { error: 'Couldn\'t read this file: ' + e.message }; }
     d.reading = false;
-    if (d.kind) docs = docs.filter(x => x === d || x.kind !== d.kind);   // newest file of each kind wins
+    if (res.parts?.length) {   // one file can hold all three forms
+      const parts = res.parts.map(p => ({ name: file.name, kind: p.kind, data: p.data }));
+      docs = docs.flatMap(x => x === d ? parts : parts.some(p => p.kind === x.kind) ? [] : [x]);   // newest file of each kind wins
+    } else d.error = res.error;
     showDocs();
   }
   if (docs.some(d => d.kind)) { suggestInfo = suggest(); buildSuite(); }
@@ -634,7 +895,7 @@ picker.addEventListener('change', () => { addDocs([...picker.files]); picker.val
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); addDocs([...e.dataTransfer.files]); });
-$('#clear').addEventListener('click', () => { docs = []; showDocs(); $('#suite').hidden = true; $('#dl').disabled = true; $('#barinfo').textContent = 'Drop the current term\'s 3 files to start.'; $('#status').textContent = ''; });
+$('#clear').addEventListener('click', () => { docs = []; showDocs(); $('#suite').hidden = true; $('#dl').disabled = true; $('#barinfo').textContent = 'Drop the current lease to start.'; $('#status').textContent = ''; });
 
 // ---------- files out ----------
 async function fillPdf(b64, values, extra) {
@@ -803,7 +1064,7 @@ $('#dl').addEventListener('click', async () => {
 });
 
 showDocs();
-window.__renew = { addDocs, compute, makeFiles, V, APPROVED, rtp8Values, riderValues, fillPdf, prefDocx, FORMS, docs: () => docs, update };   // for testing from the console
+window.__renew = { addDocs, compute, makeFiles, V, APPROVED, rtp8Values, riderValues, fillPdf, prefDocx, FORMS, docs: () => docs, update, OCR, readDoc };   // for testing from the console
 </script>
 </body>
 </html>

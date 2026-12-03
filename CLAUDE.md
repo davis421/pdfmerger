@@ -21,10 +21,20 @@ explain changes in plain language.
 - Images: EXIF orientation is applied, plus a manual `turn`. Pages are US Letter with an 18pt margin.
 
 ## RS Renewal Forms (`src/renew.html` → `docs/renew.html`)
-- Flow: drop the current term's RTP-8, DHCR rider and PREF rider → `readDoc` reads them in the browser
+- Flow: drop the current lease (one packet PDF, or the RTP-8, DHCR rider and PREF rider separately) → `readDoc` reads them in the browser
   (pdf.js field values, or text by position on the blank RTP-8 for older/flattened copies; .docx via
   DecompressionStream) → `suggest` picks values and flags disagreements → user approves every row
   (approval is tied to the exact value; any change unapproves) → download 3 files. No AI service, no storage.
+- One PDF is the whole current lease. `readPdf` walks the pages (up to 40 text pages, 20 picture pages, stops once all
+  three forms are found). A form starts on its title: `OFFER TO TENANT` (RTP-8 front), `PREFERENTIAL RENT RIDER`, or `RA-LR1`
+  (DHCR rider, runs to the end). Other pages continue the form before them: the RTP-8 back mentions the lease rider and
+  preferential rent but is still the RTP-8. Two RTP-8 copies: the one with more amounts wins, fields never mixed.
+  airSlate packets (612x1008, real text, no fields) are read by position on the blank form (slop 3, then 12).
+- Scans: pages with no text are OCR'd in the page with tesseract.js (`vendor/ocr/`, inlined by `build.ps1`, never loaded from
+  the internet; one worker per visit; `window.__renew.OCR.starts` counts boots). Rotation is picked on the first picture page.
+  Words are lined up with the blank form by anchor words (`lineUp`), then go through `rtp8Get` / `parseRider` at slop 12;
+  check boxes are read by ink. Money from a scan must be confidence 70+ and have cents, or it stays blank. Handwriting often
+  stays blank on purpose; don't loosen that.
 - RGB orders are the `RGB` table in the page; add the new order each June and rebuild (check it against the
   RGB's Apartment Orders chart). Split orders get a 6th entry `[lease term, starts after N months, %]`
   (#52, #53, #55); the step is applied to the first-step rent. The RGB row in the approval suite fills the step

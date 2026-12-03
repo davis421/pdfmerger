@@ -1,4 +1,6 @@
 * text=auto eol=lf
 *.ps1 text eol=crlf
 vendor/*.js -diff linguist-vendored
+vendor/ocr/* -diff linguist-vendored
+docs/*.html -diff linguist-generated
 public/index.html -diff linguist-generated

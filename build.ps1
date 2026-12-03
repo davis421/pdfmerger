@@ -31,9 +31,23 @@ try {
 $forms = '{"rtp8":"' + (& $read 'vendor\forms\rtp-8-06-2026-fillable.pdf.b64').Trim() + '",' +
          '"ralr1":"' + (& $read 'vendor\forms\ra-lr1-06-2026-fillable.pdf.b64').Trim() + '",' +
          '"prefDocx":[' + ($entries -join ',') + ']}'
+# Scan reading (OCR): tesseract.js 5.1.1, tesseract.js-core 5.1.1 (SIMD + LSTM only) and English data, all inlined.
+# The page must never load these from the internet. A script containing "</script" would end its tag early, so refuse it.
+$script = {
+  param($p)
+  $t = & $read $p
+  if ($t -match '(?i)</script') { throw "$p contains </script and can't be inlined" }
+  $t
+}
+$eng = (& $read 'vendor\ocr\eng.traineddata.gz.b64').Trim()
+if ($eng -notmatch '^[A-Za-z0-9+/=]+$') { throw 'vendor\ocr\eng.traineddata.gz.b64 is not plain base64' }
 $html = & $read 'src\renew.html'
-$html = $html.Replace('/*@@PDFLIB@@*/', (& $read 'vendor\pdf-lib.min.js'))
-$html = $html.Replace('/*@@PDFJS@@*/', (& $read 'vendor\pdf.min.js'))
-$html = $html.Replace('/*@@PDFJSWORKER@@*/', (& $read 'vendor\pdf.worker.min.js'))
+$html = $html.Replace('/*@@PDFLIB@@*/', (& $script 'vendor\pdf-lib.min.js'))
+$html = $html.Replace('/*@@PDFJS@@*/', (& $script 'vendor\pdf.min.js'))
+$html = $html.Replace('/*@@PDFJSWORKER@@*/', (& $script 'vendor\pdf.worker.min.js'))
+$html = $html.Replace('/*@@OCRLIB@@*/', (& $script 'vendor\ocr\tesseract.min.js'))
+$html = $html.Replace('/*@@OCRWORKER@@*/', (& $script 'vendor\ocr\worker.min.js'))
+$html = $html.Replace('/*@@OCRCORE@@*/', (& $script 'vendor\ocr\tesseract-core-simd-lstm.wasm.js'))
+$html = $html.Replace('/*@@OCRENG@@*/', $eng)
 $html = $html.Replace('/*@@FORMS@@*/', $forms)
 Write-Page 'renew.html' $html
