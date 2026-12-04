@@ -256,6 +256,22 @@ function fieldsObj(list, page0 = null) {   // name -> the widget with a value (p
   return f;
 }
 const textItems = tc => tc.items.map(t => ({ s: t.str, x: t.transform[4], y: t.transform[5], w: t.width, h: t.height || Math.abs(t.transform[3]) || 8 }));
+// A page's text in reading order: lines top to bottom, words left to right. airSlate stores every filled-in value after the
+// form's own text, so the plain text order puts "$ ____ for a 1-year" far from its amount; by position they line up again.
+// Blanks (runs of _) are their own words so a value written over a blank sorts into the blank's place.
+function textLines(items) {
+  const toks = [];
+  for (const t of items) {
+    const len = t.s.length || 1;
+    for (const m of t.s.matchAll(/_+|[^\s_]+/g)) toks.push({ s: m[0], x: t.x + (t.w || 0) * m.index / len, y: t.y });
+  }
+  toks.sort((a, b) => b.y - a.y);
+  const lines = [];
+  for (const k of toks) { const l = lines.find(l => Math.abs(l.y - k.y) <= 3); if (l) l.toks.push(k); else lines.push({ y: k.y, toks: [k] }); }
+  for (const l of lines) { l.toks.sort((a, b) => a.x - b.x); l.text = l.toks.map(k => k.s).join(' '); }
+  return lines.sort((a, b) => b.y - a.y);
+}
+const orderedText = items => textLines(items).map(l => l.text).join('\n');
 async function pdfInfo(bytes) {
   const pdf = await pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
   const fields = fieldsObj(await fieldList(pdf));
@@ -265,7 +281,7 @@ async function pdfInfo(bytes) {
     pages.push(textItems(await page.getTextContent())); sizes.push({ w: vp.width, h: vp.height });
   }
   await pdf.destroy();
-  return { fields, pages, sizes, text: pages.map(p => p.map(t => t.s).join(' ')).join('\n') };
+  return { fields, pages, sizes, text: pages.map(orderedText).join('\n') };
 }
 // A page of a blank DHCR form: field boxes, printed text, and its words (anchors = 6+ letters, printed once on the page)
 const norm = s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -359,6 +375,16 @@ async function rtp8Get(info, slop = 3) {
   const blank = await blankPage('rtp8', 0);
   return posFields(info.items || filledItems(info, blank), blank.rects, slop, RTP8_MONEY);
 }
+// The RTP-8's four "tenant's name and address" lines: names first (one or two lines), then the street with the apartment, then the city.
+// This page writes name / street / city; airSlate packets write the street on line 3 when the names fit on line 1.
+function nameAndAddress(raw) {
+  const L = raw.map(s => String(s ?? '').trim()).filter(Boolean);
+  let si = L.findIndex((l, i) => i > 0 && aptOf(l));
+  if (si < 0) si = L.findIndex((l, i) => i > 0 && /^\d+[A-Z]?(-\d+)?\s+\S/i.test(l));
+  if (si < 0) return { tenants: String(raw[0] ?? '').trim(), street: streetOf(raw[1]), apt: aptOf(raw[1]), city: String(raw[2] ?? '').trim() };
+  const tenants = L.slice(0, si).reduce((a, l) => !a ? l : /[,&]$|\band$/i.test(a) ? `${a} ${l}` : `${a}, ${l}`, '');   // one name list across the lines
+  return { tenants: tenants.replace(/\s*,\s*$/, ''), street: streetOf(L[si]), apt: aptOf(L[si]), city: L.slice(si + 1).join(', ') };
+}
 // A rent box with two amounts ("3,296.28 / 3,401.76", a hand-written step) means the later one was in effect at the end of the term
 const rentOf = s => amtOf(String(s ?? '').split(/\/|\bthen\b/i).pop());
 function parseRtp8(g, text = '') {
@@ -368,13 +394,13 @@ function parseRtp8(g, text = '') {
     end1: parseDate(g['date2']), end2: parseDate(g['date3']),
     legal1: rentOf(g['new legal rent1']), legal2: rentOf(g['new legal rent2']),
     pref1: rentOf(g['1 year lease']), pref2: rentOf(g['2 year lease']),
-    dep: amtOf(g['Current Deposit']), add1: amtOf(g['Additional Deposit Required  1 year lease']), add2: amtOf(g['Additional Deposit Required  2 year lease']),
-    tenants: (g['Tenants Names and Address 1'] || '').trim(),
-    street: streetOf(g['Tenants Names and Address 2']), apt: aptOf(g['Tenants Names and Address 2']), city: (g['Tenants Names and Address 3'] || '').trim(),
-    own: [1, 2, 3, 4].map(i => (g['Owners Agents Name and Address ' + i] || '').trim()),
+    dep: amtOf(g['Current Deposit']) ?? (cents(String(g['Current Deposit'] ?? '').replace(/[_()%]/g, '').trim()) === 0 ? 0 : null), add1: amtOf(g['Additional Deposit Required  1 year lease']), add2: amtOf(g['Additional Deposit Required  2 year lease']),
+    ...nameAndAddress([1, 2, 3, 4].map(i => g['Tenants Names and Address ' + i])),
+    own: [...[1, 2, 3, 4].map(i => (g['Owners Agents Name and Address ' + i] || '').trim()).filter(Boolean), '', '', '', ''].slice(0, 4),
     ac: amtOf(g['air conditioner charges']), appl: amtOf(g['appliance charges']), t421: amtOf(g['421a (2.2%)']),
     othDesc: (g['Other1'] || '').trim(), oth: amtOf(g['Other2']), scrie: amtOf(g['reduced monthly rent']),
-    spr: g['Check Box4'] === true ? 'Yes' : g['Check Box3'] === true ? 'No' : '', sprDate: (g['date4'] || '').trim()
+    spr: g['Check Box4'] === true ? 'Yes' : g['Check Box3'] === true ? 'No' : '', sprDate: (g['date4'] || '').trim(),
+    prefMarked: g['Check Box14'] === true || g['Check Box1'] === true   // Column F "different rent" or item 5 "agreement attached: Yes"
   };
   const r1 = rentOf(g['for a 1 year renewal']), r2 = rentOf(g['for a 2 year renewal']);   // item 6 below Column F also means a pref
   if (!d.pref1 && r1 && d.legal1 && r1 < d.legal1) d.pref1 = r1;
@@ -397,23 +423,72 @@ function parseRider(info) {
     tenants: v('Print Name of Tenants'), apt: aptOf(v('Lease Rider for the housing accommodation 1')),
     street: streetOf(v('Lease Rider for the housing accommodation 1')), owner: v('Print Name of Owner or Owners Agent')
   };
-  d.note = `lease ${d.start ? mdy(d.start) : '?'} to ${d.end ? mdy(d.end) : '?'}`;
+  // an unsigned offer's rider can show both end dates (1-year and 2-year): keep them apart, the tenant's choice decides
+  const e2 = parseDate(v('Lease End Date 2'));
+  if (d.end && e2 && e2 !== d.end) { [d.end1, d.end2] = d.end < e2 ? [d.end, e2] : [e2, d.end]; d.end = null; }
+  d.note = `lease ${d.start ? mdy(d.start) : '?'} to ${d.end ? mdy(d.end) : d.end1 ? `${mdy(d.end1)} (1 year) or ${mdy(d.end2)} (2 years)` : '?'}`;
   return d;
+}
+// A DHCR rider page with no form fields (airSlate, flattened, older revisions): read the values next to the page's own labels,
+// so it works whatever revision of the rider it is. Returns values under the fillable rider's field names.
+const DATE_RX = /\b(\d{1,2}\/\d{1,2}\/\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2} ?,? \d{4})\b/g;
+function riderLabels(items) {
+  const lines = textLines(items), out = {};
+  const at = re => lines.findIndex(l => re.test(l.text));
+  const clean = l => l.toks.filter(k => !/^_+$/.test(k.s)).map(k => k.s).join(' ').replace(/\s+,/g, ',').trim();
+  const sI = at(/Lease\s+Start\s+Date/i), dI = at(/Lease\s+Dated/i);
+  if (sI >= 0) {
+    const sl = lines[sI], endX = sl.toks.find(k => /^End$/i.test(k.s))?.x ?? 300, ends = [];
+    for (const l of lines) {
+      if (Math.abs(l.y - sl.y) > 20 || dI >= 0 && dI !== sI && Math.abs(l.y - lines[dI].y) < Math.abs(l.y - sl.y)) continue;
+      // each written word with where it starts in the line's text, so a date found in the text has a position
+      const ws = l.toks.filter(k => !/^_+$/.test(k.s)); let txt = '';
+      const starts = ws.map(k => { const i = txt.length; txt += (txt ? ' ' : '') + k.s; return i + (i ? 1 : 0); });
+      for (const m of txt.matchAll(DATE_RX)) {
+        const x = ws[starts.findLastIndex(i => i <= m.index)].x, date = m[0].replace(/\s+,/, ',');
+        if (x < endX - 40) out['Lease Start Date'] ??= date; else ends.push(date);
+      }
+    }
+    if (ends[0]) out['Lease End Date'] = ends[0];
+    if (ends[1]) out['Lease End Date 2'] = ends[1];
+  }
+  const aI = at(/housing\s+accommodation\s*:/i), pI = at(/Print\s+Housing/i);
+  if (aI >= 0 && pI > aI) {
+    const addr = lines.slice(aI + 1, pI).map(clean).filter(s => s && !/^Check One$/i.test(s));
+    const si = addr.findIndex(s => aptOf(s));
+    if (si >= 0) { out['Lease Rider for the housing accommodation 1'] = addr[si]; if (addr[si + 1]) out['Lease Rider for the housing accommodation 2'] = addr[si + 1]; }
+  }
+  const tI = at(/Print\s+Name\s+of\s+Tenant/i), rI = at(/accommodation stated above/i);
+  if (tI >= 0 && rI >= 0 && rI < tI) {
+    const names = lines.slice(rI + 1, tI).map(clean).filter(Boolean).reduce((a, l) => !a ? l : /[,&]$|\band$/i.test(a) ? `${a} ${l}` : `${a}, ${l}`, '').replace(/\s*,\s*$/, '');
+    if (names) out['Print Name of Tenants'] = names;
+  }
+  const oI = at(/Print\s+Name\s+of\s+Owner/i);
+  if (oI > 0) { const o = clean(lines[oI - 1]); if (o && !/[.:]$/.test(o) && o.length < 60) out['Print Name of Owner or Owners Agent'] = o; }
+  return out;
 }
 function parsePref(text) {
   const t = text.replace(/_+/g, '').replace(/\s+/g, ' '), n = '\\$\\s*([\\d,]+\\.\\d{2})';
   // an amount, or a stepped pair like "$3,296.28 (first year) and $3,401.76 (second year, from 12/01/2028)"; the later one is current
   const s = `${n}(?:\\s*\\([^)]*\\)\\s*and\\s*${n}\\s*\\([^)]*\\))?`, last = (a, b) => amtOf(b || a);
-  const L = t.match(new RegExp(`legal regulated rent.{0,200}?${s}\\s*for a 1-year Lease term which expires on\\s*([\\d/]+)\\s*or\\s*${s}\\s*for a 2-year Lease term which expires on\\s*([\\d/]+)`, 'i'));
-  const P = t.match(new RegExp(`rent of\\s*${s}\\s*per month in full payment and satisfaction of rent for a 1-year Lease term,?\\s*or\\s*${s}\\s*per month`, 'i'));
+  // a date as 06/30/2031 or June 30, 2031 (airSlate writes it out); "1-year" can break across a line as "1- year"
+  const dt = '(\\d{1,2}/\\d{1,2}/\\d{2,4}|[A-Za-z]{3,9}\\.? \\d{1,2},? \\d{4})', y = k => `${k}-\\s?year`;
+  const L = t.match(new RegExp(`legal regulated rent.{0,200}?${s}\\s*for a ${y(1)} Lease term,? which expires on\\s*${dt}\\s*,?\\s*or\\s*${s}\\s*for a ${y(2)} Lease term,? which expires on\\s*${dt}`, 'i'));
+  const P = t.match(new RegExp(`rent of\\s*${s}\\s*per month in full payment and satisfaction of rent for a ${y(1)} Lease term,?\\s*or\\s*${s}\\s*per month`, 'i'));
+  // a one-term rider (vacancy leases): "...for the Apartment is $1,234.56 as set forth in the Lease. During the Lease term, which expires on
+  // 6/30/2031..." and "rent of $1,111.11 per month in full payment and satisfaction of rent for the Lease term"
+  const L1 = !L && t.match(new RegExp(`legal regulated rent.{0,200}?${n}\\s*as set forth in the Lease\\.?\\s*During the Lease term,? which expires on\\s*${dt}`, 'i'));
+  const P1 = !P && t.match(new RegExp(`rent of\\s*${n}\\s*per month in full payment and satisfaction of rent for the Lease term`, 'i'));
   const d = {
-    legal1: L && last(L[1], L[2]), end1: L && parseDate(L[3]), legal2: L && last(L[4], L[5]), end2: L && parseDate(L[6]),
-    pref1: P && last(P[1], P[2]), pref2: P && last(P[3], P[4]),
+    legal1: L ? last(L[1], L[2]) : L1 && amtOf(L1[1]), end1: L && parseDate(L[3]), legal2: L ? last(L[4], L[5]) : L1 && amtOf(L1[1]), end2: L && parseDate(L[6]),
+    end: L1 ? parseDate(L1[2]) : null,
+    pref1: P ? last(P[1], P[2]) : P1 && amtOf(P1[1]), pref2: P ? last(P[3], P[4]) : P1 && amtOf(P1[1]),
     tenants: ((t.match(/BUILDING\W*\)\s*AND\s+(.+?)\s*\(\W*TENANTS?\W*\)/i) || [])[1] || '').trim(),
     apt: (t.match(/APARTMENT\s+([A-Z0-9-]+)\s+AT THE BUILDING/i) || [])[1] || '',
-    stepped: !P && /preferential.{0,40}rent of/i.test(t)
+    stepped: !P && !P1 && /preferential.{0,40}rent of/i.test(t)
   };
-  d.note = (L ? `legal ${usd(d.legal1)} / ${usd(d.legal2)}` : 'legal rent not found') + (P ? `, pref ${usd(d.pref1)} / ${usd(d.pref2)}` : d.stepped ? ', stepped pref amounts' : '');
+  d.note = (L ? `legal ${usd(d.legal1)} / ${usd(d.legal2)}` : L1 ? `legal ${usd(d.legal1)} until ${mdy(d.end)}` : 'legal rent not found')
+    + (P ? `, pref ${usd(d.pref1)} / ${usd(d.pref2)}` : P1 ? `, pref ${usd(d.pref1)}` : d.stepped ? ', stepped pref amounts' : '');
   return d;
 }
 // ---------- scans: OCR inside the page (tesseract.js, vendor/ocr/), only for pages with no text ----------
@@ -464,7 +539,8 @@ function inkShare(ctx, x0, y0, x1, y1, step = 1) {   // share of dark pixels in 
   for (let i = 0; i < d.length; i += 4 * step) { n++; if (d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11 < 140) dark++; }
   return dark / n;
 }
-const TITLES = { rtp8: /OFFER TO TENANT/i, pref: /PREFERENTIAL RENT RIDER/i, rider: /RA-?LR[1Il]\b/ };
+// Form titles are printed in capitals. A lease that lists "Preferential Rent Rider" among its riders is not the rider itself.
+const TITLES = { rtp8: /OFFER TO TENANT/, pref: /PREFERENTIAL RENT RIDER/, rider: /RA-?LR[1Il]\b/ };
 const titleHits = t => Object.values(TITLES).filter(r => r.test(t)).length;
 // OCR one picture page at a rotation: words as { s, x, y, x1, y1, conf } in points (origin bottom-left), plus the page text.
 // Dollar amounts read below confidence 70 are masked in the text so the parsers can't use them; an S read in front of an amount becomes $.
@@ -537,7 +613,7 @@ async function readPdf(bytes, say) {
     const done = () => ['rtp8', 'pref'].every(k => groups.some(g => g.kind === k)) && groups.some(g => g.kind === 'rider' && g.sec2);
     for (let i = 0; i < pdf.numPages && !done(); i++) {
       const page = await pdf.getPage(i + 1), items = textItems(await page.getTextContent()), pf = fields.filter(f => f.page === i);
-      let text = items.map(t => t.s).join(' '), scan = null;
+      let text = orderedText(items), scan = null;
       if (text.trim() || pf.length) { if (++textPages > MAX_TEXT_PAGES) break; }
       else {
         if (++pictures > MAX_PICTURE_PAGES || engineFailed) break;
@@ -563,24 +639,26 @@ async function readPdf(bytes, say) {
         : cur?.kind !== 'rider' && (TITLES.rider.test(text) || has('Lease Start Date')) ? 'rider' : null;
       if (kind) groups.push(cur = { kind, pages: [] });
       if (!cur) continue;
-      const p = { i, items, text, scan: scan?.words ? scan : null, fields: pf };
+      const p = { i, items, text, scan: scan?.words ? scan : null, fields: pf, page };
       if (p.scan && (cur.kind !== 'rtp8' || cur.pages.length)) delete p.scan.r;   // only an RTP-8 front keeps its picture (check boxes)
       cur.pages.push(p);
       if (cur.kind === 'rider' && !cur.sec2 && (SECTION2.test(text) || has('Lease Start Date'))) cur.sec2 = p;
     }
     const parts = [], r8 = [];
+    // two copies of a form: keep the one with more dollar amounts filled in (the first if they tie); never mix them
+    const filled = d => ['legal1', 'legal2', 'pref1', 'pref2', 'dep', 'add1', 'add2', 'ac', 'appl', 't421', 'oth', 'scrie'].filter(k => d[k] != null).length;
     for (const g of groups) {
       const data = g.kind === 'rtp8' ? await readRtp8(g) : g.kind === 'rider' ? await readRider(g) : parsePref(g.pages.map(p => p.text).join('\n'));
       if (g.pages.some(p => p.scan)) data.note += ', read from a scan — check every line';
+      const same = parts.find(x => x.kind === g.kind);
       if (g.kind === 'rtp8') r8.push(data);
-      else if (!parts.some(x => x.kind === g.kind)) parts.push({ kind: g.kind, data });
+      else if (!same) parts.push({ kind: g.kind, data });
+      else if (g.kind === 'pref' && filled(data) > filled(same.data)) same.data = data;   // two PREF riders: the one with amounts
     }
-    // two RTP-8 copies: keep the one with more dollar amounts filled in (the first if they tie); never mix them
-    const filled = d => ['legal1', 'legal2', 'pref1', 'pref2', 'dep', 'add1', 'add2', 'ac', 'appl', 't421', 'oth', 'scrie'].filter(k => d[k] != null).length;
     if (r8.length) parts.unshift({ kind: 'rtp8', data: r8.reduce((a, b) => filled(b) > filled(a) ? b : a) });
     if (parts.length) return { parts };
     if (pictures || engineFailed) return { error: 'No readable text, probably a scan. Its details will need to be typed in below.' };
-    return { error: 'Not an RTP-8, DHCR rider or PREF rider.' };
+    return { error: 'Not an RTP-8, DHCR rider or PREF rider. (A free-market renewal isn\'t rent stabilized, so this page doesn\'t make one.)' };
   } finally { await pdf.destroy(); }
 }
 async function readRtp8(g) {
@@ -596,6 +674,15 @@ async function readRtp8(g) {
     v = await rtp8Get(info);
     const amounts = x => ['new legal rent1', 'new legal rent2', '1 year lease', '2 year lease'].some(n => x[n]);
     if (!('new legal rent1' in info.fields) && !amounts(v)) v = await rtp8Get(info, 12);   // no fields and slop 3 missed the amounts
+    // No fields (airSlate): its check marks are drawn shapes, not text. On a page the blank form's size, look for ink inside each box.
+    const blank = await blankPage('rtp8', 0), sz = front.page.getViewport({ scale: 1 });
+    if (!('new legal rent1' in info.fields) && Math.abs(sz.width - blank.size.w) < 2 && Math.abs(sz.height - blank.size.h) < 2) {
+      const r = await renderPage(front.page, 0);
+      for (const [n, f] of blank.rects) if (f.type === 'checkbox') {
+        const [x0, y0, x1, y1] = f.rect, ix = (x1 - x0) * 0.3, iy = (y1 - y0) * 0.3;
+        v[n] = inkShare(r.ctx, (x0 + ix) * r.scale, r.H - (y1 - iy) * r.scale, (x1 - ix) * r.scale, r.H - (y0 + iy) * r.scale) > 0.12;
+      }
+    }
   }
   return parseRtp8(v, text);
 }
@@ -607,9 +694,12 @@ async function readRider(g) {
     let v = {};
     if (p.scan) v = g.sec2 ? posFields(scanItems(p.scan, blank) || [], blank.rects, 12) : {};
     else {
-      const items = filledItems({ fields: {}, pages: [p.items] }, blank);
-      v = posFields(items, blank.rects, 3);
-      if (!v['Lease Start Date'] && !v['Print Name of Tenants']) v = posFields(items, blank.rects, 12);
+      v = riderLabels(p.items);   // by the page's own labels first (any revision), then by position on the June 2026 blank
+      if (!v['Lease Start Date'] && !v['Print Name of Tenants']) {
+        const items = filledItems({ fields: {}, pages: [p.items] }, blank);
+        v = posFields(items, blank.rects, 3);
+        if (!v['Lease Start Date'] && !v['Print Name of Tenants']) v = posFields(items, blank.rects, 12);
+      }
     }
     for (const [n, s] of Object.entries(v)) info.fields[n] = { value: s };
   }
@@ -635,8 +725,16 @@ function suggest() {
   for (const o of [V, SRC, CONF]) for (const k of Object.keys(o)) delete o[k];
   let term = r8?.term || null, termSrc = 'RTP-8 Part B';
   if (!term && rd?.start && rd?.end) { const y = Math.round((rd.end - rd.start) / (365.25 * DAY)); if (y === 1 || y === 2) { term = y; termSrc = 'DHCR rider dates'; } }
+  if (!term) {   // signed leases are filed as "{bldg}-{apt} {lease end date}": a date in the file name that is exactly one term's end date
+    for (const d of docs.filter(d => d.kind === 'rtp8' || d.kind === 'pref')) {
+      const m = String(d.name).match(/(\d{4})-(\d{2})-(\d{2})/), t = m && Date.UTC(+m[1], m[2] - 1, +m[3]);
+      if (t && d.data.end1 !== d.data.end2) term = t === d.data.end1 ? 1 : t === d.data.end2 ? 2 : null;
+      if (term) { termSrc = 'end date in the file name'; break; }
+    }
+  }
   V.curTerm = term ? String(term) : ''; SRC.curTerm = term ? termSrc : '';
-  const bt = (d, k) => d && term ? d[k + term] : null;
+  // the tenant's term picks the column; with no term, an amount the 1-year and 2-year columns agree on is the same either way
+  const bt = (d, k) => !d ? null : term ? d[k + term] : d[k + 1] != null && d[k + 1] === d[k + 2] ? d[k + 1] : null;
   function pick(key, cands, fmt = x => x, same = (a, b) => a === b) {
     const c = cands.filter(x => x[0] != null && x[0] !== '');
     if (!c.length) { V[key] = ''; return; }
@@ -651,7 +749,7 @@ function suggest() {
   pick('city', [[r8?.city, 'RTP-8']]);
   for (let i = 0; i < 4; i++) { V['own' + (i + 1)] = r8?.own[i] || (i === 0 ? rd?.owner || '' : ''); SRC['own' + (i + 1)] = r8?.own[i] ? 'RTP-8' : rd?.owner && i === 0 ? 'DHCR rider' : ''; }
   pick('leaseStart', [[rd?.start, 'DHCR rider'], [r8?.start, 'RTP-8']], isoOf);
-  pick('leaseEnd', [[rd?.end, 'DHCR rider'], [bt(r8, 'end'), 'RTP-8'], [bt(pf, 'end'), 'PREF rider']], isoOf);
+  pick('leaseEnd', [[rd?.end ?? bt(rd, 'end'), 'DHCR rider'], [bt(r8, 'end'), 'RTP-8'], [pf?.end ?? bt(pf, 'end'), 'PREF rider']], isoOf);
   const stepped = r8?.stepTerm && r8.stepTerm === term;
   pick('legal', [[bt(r8, 'legal'), stepped ? 'RTP-8 second-step addendum' : 'RTP-8 Column F'], [bt(pf, 'legal'), 'PREF rider']], money);
   pick('pref', [[bt(r8, 'pref'), stepped ? 'RTP-8 second-step addendum' : 'RTP-8 item 5'], [bt(pf, 'pref'), 'PREF rider']], money);
@@ -662,7 +760,9 @@ function suggest() {
   V.spr = r8?.spr || ''; V.sprDate = r8?.sprDate || ''; SRC.spr = r8 ? 'RTP-8 item 10' : '';
   V.serve = isoOf(todayUTC()); V.newTerm = ''; V.raiseDep = false;
   V.stepTerm = ''; V.stepMonths = ''; V.stepPct = ''; V.stepOrder = null;   // second step: filled from the RGB order in compute()
-  return { stepped: pf?.stepped, needTerm: !term && !!(r8 || pf) };
+  const ends = [r8, pf, rd].find(d => d?.end1 && d?.end2);
+  return { stepped: pf?.stepped, needTerm: !term && !!(r8 || pf), ends: !term && ends ? [ends.end1, ends.end2] : null,
+    prefMarked: !!r8?.prefMarked, scanned: docs.some(d => /read from a scan/.test(d.data?.note || '')) };
 }
 
 // ---------- the calculation ----------
@@ -819,9 +919,14 @@ function update() {
     for (const k of keys) if (CONF[k]) R.notes.append(h('div', { class: 'note warn' }, `The files disagree: ${CONF[k]}. Check the signed lease.`));
     const missing = (row.req || []).filter(k => !String(V[k] ?? '').trim());
     R.el.querySelectorAll('.ed').forEach(ed => ed.classList.toggle('missing', missing.includes(ed.querySelector('[data-key]')?.dataset.key)));
-    if (missing.length) R.notes.append(h('div', { class: 'note err' }, 'Not found in the files. Type it in.'));
+    const pickTerm = row.id === 'lease' && !V.curTerm && suggestInfo.ends && missing.length === 1 && missing[0] === 'leaseEnd';
+    if (missing.length && !pickTerm) R.notes.append(h('div', { class: 'note err' }, 'Not found in the files. Type it in.'));
     if (row.id === 'pref' && suggestInfo.stepped) R.notes.append(h('div', { class: 'note warn' }, 'The PREF rider has stepped amounts. Enter the current preferential rent.'));
-    if (row.id === 'lease' && !V.curTerm) R.notes.append(h('div', { class: 'note warn' }, 'The files don\'t show which term the tenant chose. Pick it so the lease end and rents line up.'));
+    if (row.id === 'pref' && suggestInfo.prefMarked && !V.pref) R.notes.append(h('div', { class: 'note warn' }, 'The RTP-8 marks a preferential rent (Column F or item 5), but no amount was read. Check the lease and type it in.'));
+    if ((row.id === 'pref' || row.id === 'deposit') && suggestInfo.scanned && !V[row.id] && !(row.id === 'pref' && suggestInfo.prefMarked))
+      R.notes.append(h('div', { class: 'note warn' }, 'Blank, but this was read from a scan: an amount that can\'t be read clearly is left blank. Check the lease.'));
+    if (row.id === 'lease' && !V.curTerm) R.notes.append(h('div', { class: pickTerm ? 'note err' : 'note warn' }, 'The files don\'t show which term the tenant chose' +
+      (suggestInfo.ends ? ` (1 year ends ${mdy(suggestInfo.ends[0])}, 2 years end ${mdy(suggestInfo.ends[1])})` : '') + '. Pick it so the lease end and rents line up.'));
     const ok = !missing.length && APPROVED[row.id] === snap(row);
     if (APPROVED[row.id] && !ok) delete APPROVED[row.id];
     R.el.classList.toggle('ok', ok);

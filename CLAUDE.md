@@ -30,6 +30,15 @@ explain changes in plain language.
   (DHCR rider, runs to the end). Other pages continue the form before them: the RTP-8 back mentions the lease rider and
   preferential rent but is still the RTP-8. Two RTP-8 copies: the one with more amounts wins, fields never mixed.
   airSlate packets (612x1008, real text, no fields) are read by position on the blank form (slop 3, then 12).
+  airSlate keeps each filled value after the form's own text, so page text is rebuilt in reading order by position
+  (`textLines` / `orderedText`) before the PREF regexes run. Its check marks are drawn shapes: `readRtp8` renders the
+  RTP-8 front and reads each box by ink. Its DHCR rider is the older RA-LR1 (1/24) revision (names and dates on rider
+  page 3, both end dates on an unsigned offer); `riderLabels` reads it next to the page's own labels, then falls back to
+  the June 2026 blank's positions. Tested on real packets (Dec 2026), not only fakes.
+  Unsigned offers don't mark Part B: with no term, an amount both columns agree on is used, and the lease end waits for
+  the term to be picked (or a `YYYY-MM-DD` in the file name equal to one term's end). Form titles are matched in capitals
+  only (a Blumberg lease lists "Preferential Rent Rider" in mixed case). `parsePref` also reads the one-term PREF rider
+  wording used with vacancy leases.
 - Scans: pages with no text are OCR'd in the page with tesseract.js (`vendor/ocr/`, inlined by `build.ps1`, never loaded from
   the internet; one worker per visit; `window.__renew.OCR.starts` counts boots). Rotation is picked on the first picture page.
   Words are lined up with the blank form by anchor words (`lineUp`), then go through `rtp8Get` / `parseRider` at slop 12;

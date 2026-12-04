@@ -25,14 +25,18 @@ rent rider for a rent-stabilized apartment. Open it from the link at the top of 
    is read in one go, and so is a scan of it. The three forms can also be dropped as separate files (PDF or Word).
 2. The page reads the tenant, address, owner, lease dates, legal rent, preferential rent, deposit and
    sprinkler answer from them, works out next term with the RGB rates, and lists each item.
-   Where the files disagree it says so.
+   Where the files disagree it says so. An unsigned packet doesn't say whether the tenant took 1 or 2 years:
+   pick the term under **Current lease** and the lease end (and the rents, if they differ by term) fill in.
 3. Check each item and click **Approve** (edit it first if it's wrong). Changing anything unapproves it.
 4. When every item is approved, click **Download 3 files**.
 
 **Scans.** A page with no text (a scanned picture) is read by an OCR engine that is built into the page, so nothing is
 uploaded. It lines the scan up with the blank DHCR form and reads the boxes. Printed type reads well. Handwriting often
 doesn't: any dollar amount that isn't read cleanly (with cents) is left blank to type in, never guessed. A scan that never
-shows a form title (for example a 1-page signed lease) is left for typing in. Reading a scan takes about half a minute.
+shows a form title (for example a 1-page signed lease) is left for typing in. Reading a scan takes about half a minute
+(a long scanned lease with the riders at the back can take a few minutes). The 2-page ScanSnap copies in the Leases
+folders are usually the signed RTP-8 itself, so they do give the tenant's term and some amounts. Free-market renewal
+letters are not rent-stabilized forms; the page says so and doesn't use them.
 The engine files are in `vendor/ocr/`; `build.ps1` inlines them into `docs/renew.html`. They must never be loaded from the internet.
 
 The RGB rates are built into the page (`RGB` in `src/renew.html`). Each June, add the new order and
