@@ -20,7 +20,10 @@ explain changes in plain language.
   ("Applicant Information Last, First"). If those layouts change, update the regexes there.
 - Images: EXIF orientation is applied, plus a manual `turn`. Pages are US Letter with an 18pt margin.
 
-## RS Renewal Forms (`src/renew.html` → `docs/renew.html`)
+## RS Renewal Forms (`src/renew.html`)
+- The public renewal page is off (Dec 2026): `build.ps1` writes `docs/renew.html` as a short "page is off" notice and
+  the merger no longer links to it. Don't tell staff to use it. `src/renew.html` remains the RGB rent table and form filler
+  for the renewal reader on this PC (`Documents\RenewalReader\renewal_reader.py` reads it); keep it in the repo.
 - Flow: drop the current lease (one packet PDF, or the RTP-8, DHCR rider and PREF rider separately) → `readDoc` reads them in the browser
   (pdf.js field values, or text by position on the blank RTP-8 for older/flattened copies; .docx via
   DecompressionStream) → `suggest` picks values and flags disagreements → user approves every row

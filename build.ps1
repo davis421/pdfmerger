@@ -1,6 +1,6 @@
 # Builds the pages GitHub Pages serves from docs/, each one self-contained so it also works offline when saved or emailed:
 #   docs/index.html  - PDF Merger: src/app.html with the vendor libraries inlined
-#   docs/renew.html  - RS Renewal Forms: src/renew.html with pdf-lib, pdf.js and the blank DHCR forms + PREF template inlined
+#   docs/renew.html  - a short notice that the renewal page is off (src/renew.html is no longer published)
 # Usage:  powershell -ExecutionPolicy Bypass -File build.ps1 [-OutDir path]
 param([string]$OutDir = (Join-Path $PSScriptRoot 'docs'))
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -18,36 +18,23 @@ $html = $html.Replace('/*@@PDFJS@@*/', (& $read 'vendor\pdf.min.js'))
 $html = $html.Replace('/*@@PDFJSWORKER@@*/', (& $read 'vendor\pdf.worker.min.js'))
 Write-Page 'index.html' $html
 
-# Renewal forms: blank PDFs as base64, the PREF Word template as [name, base64] entries the page re-zips after filling
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $PSScriptRoot 'vendor\forms\pref-rider-template.docx'))
-try {
-  $entries = foreach ($e in $zip.Entries) {
-    if ($e.FullName.EndsWith('/')) { continue }
-    $ms = New-Object IO.MemoryStream; $s = $e.Open(); $s.CopyTo($ms); $s.Close()
-    '["' + $e.FullName + '","' + [Convert]::ToBase64String($ms.ToArray()) + '"]'
-  }
-} finally { $zip.Dispose() }
-$forms = '{"rtp8":"' + (& $read 'vendor\forms\rtp-8-06-2026-fillable.pdf.b64').Trim() + '",' +
-         '"ralr1":"' + (& $read 'vendor\forms\ra-lr1-06-2026-fillable.pdf.b64').Trim() + '",' +
-         '"prefDocx":[' + ($entries -join ',') + ']}'
-# Scan reading (OCR): tesseract.js 5.1.1, tesseract.js-core 5.1.1 (SIMD + LSTM only) and English data, all inlined.
-# The page must never load these from the internet. A script containing "</script" would end its tag early, so refuse it.
-$script = {
-  param($p)
-  $t = & $read $p
-  if ($t -match '(?i)</script') { throw "$p contains </script and can't be inlined" }
-  $t
-}
-$eng = (& $read 'vendor\ocr\eng.traineddata.gz.b64').Trim()
-if ($eng -notmatch '^[A-Za-z0-9+/=]+$') { throw 'vendor\ocr\eng.traineddata.gz.b64 is not plain base64' }
-$html = & $read 'src\renew.html'
-$html = $html.Replace('/*@@PDFLIB@@*/', (& $script 'vendor\pdf-lib.min.js'))
-$html = $html.Replace('/*@@PDFJS@@*/', (& $script 'vendor\pdf.min.js'))
-$html = $html.Replace('/*@@PDFJSWORKER@@*/', (& $script 'vendor\pdf.worker.min.js'))
-$html = $html.Replace('/*@@OCRLIB@@*/', (& $script 'vendor\ocr\tesseract.min.js'))
-$html = $html.Replace('/*@@OCRWORKER@@*/', (& $script 'vendor\ocr\worker.min.js'))
-$html = $html.Replace('/*@@OCRCORE@@*/', (& $script 'vendor\ocr\tesseract-core-simd-lstm.wasm.js'))
-$html = $html.Replace('/*@@OCRENG@@*/', $eng)
-$html = $html.Replace('/*@@FORMS@@*/', $forms)
-Write-Page 'renew.html' $html
+# The public renewal page is off (Dec 2026). docs/renew.html is only a short notice: no form, no file drop, no libraries.
+# src/renew.html stays in the repo: the renewal reader on the office PC reads its RGB table and form-filling code.
+$off = @'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Renewal forms page is off</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#1d2433}</style>
+</head>
+<body>
+<h1>The renewal form page is off</h1>
+<p>City Skyline Realty has turned off this renewal form page. Please do not use it.</p>
+<p>The <a href="./">PDF merger on the home page</a> still works as before.</p>
+</body>
+</html>
+'@
+Write-Page 'renew.html' $off

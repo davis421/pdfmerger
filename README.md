@@ -15,11 +15,14 @@ reports, bank statements) into one PDF, grouped by tenant and in a standard orde
 3. Click **Preview pages** to see every page in final order; drag, rotate or remove pages.
 4. Name the file and click **Download PDF**.
 
-## RS Renewal Forms (renew.html)
+## RS Renewal Forms (renew.html): turned off
+
+**The public renewal page is off (December 2026). Staff should not use it.** The site's `/renew.html` now only
+says so, and the merger page no longer links to it. `src/renew.html` stays in this repo: it holds the RGB rent
+table and the form filler that the renewal reader on the office PC uses. The notes below describe that code.
 
 Makes next term's DHCR renewal lease form (RTP-8), lease rider (RA-LR1, Section 2) and preferential
-rent rider for a rent-stabilized apartment. Open it from the link at the top of the merger page, or go to
-`/renew.html`. Nothing is uploaded or saved.
+rent rider for a rent-stabilized apartment. Nothing is uploaded or saved.
 
 1. Drop the current lease: one PDF is enough. The airSlate renewal packet (RTP-8 copies, PREF rider, DHCR rider)
    is read in one go, and so is a scan of it. The three forms can also be dropped as separate files (PDF or Word).
@@ -37,7 +40,7 @@ shows a form title (for example a 1-page signed lease) is left for typing in. Re
 (a long scanned lease with the riders at the back can take a few minutes). The 2-page ScanSnap copies in the Leases
 folders are usually the signed RTP-8 itself, so they do give the tenant's term and some amounts. Free-market renewal
 letters are not rent-stabilized forms; the page says so and doesn't use them.
-The engine files are in `vendor/ocr/`; `build.ps1` inlines them into `docs/renew.html`. They must never be loaded from the internet.
+The engine files are in `vendor/ocr/`; `build.ps1` no longer publishes them. They must never be loaded from the internet.
 
 The RGB rates are built into the page (`RGB` in `src/renew.html`). Each June, add the new order and
 rebuild. Until then, renewals starting after the last order are offered with the "rate unknown" box checked.
@@ -57,7 +60,7 @@ The blank forms are DHCR's June 2026 versions; when DHCR revises a form, replace
 | Path | What it is |
 |------|------------|
 | `src/app.html` | The app: HTML, CSS and JavaScript. Edit this. |
-| `src/renew.html` | RS Renewal Forms page. |
+| `src/renew.html` | RS Renewal Forms code (not published; the renewal reader on the office PC uses it). |
 | `vendor/forms/` | Blank DHCR RTP-8 and RA-LR1 (base64) and the PREF rider Word template. |
 | `vendor/` | pdf-lib 1.17.1 (MIT) and pdf.js 3.11.174 (Apache-2.0), from cdnjs. |
 | `vendor/ocr/` | Scan reading for the renewal page: tesseract.js 5.1.1 and tesseract.js-core 5.1.1 (`tesseract-core-simd-lstm.wasm.js` only), Apache-2.0, from npm; English data `eng.traineddata.gz` (4.0.0_best_int, the one tesseract.js 5 uses) from `@tesseract.js-data/eng` 1.0.0, as base64. |
