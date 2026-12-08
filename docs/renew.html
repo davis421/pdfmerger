@@ -1580,7 +1580,14 @@ async function fillPdf(b64, values, extra, flat = false) {
     if (!f) throw new Error(`Form field "${name}" not found. The DHCR form may have changed.`);
     if (typeof v === 'boolean') { v ? f.check() : f.uncheck(); } else f.setText(v);
   }
-  if (flat) form.flatten();
+  if (flat) {
+    form.flatten();
+    // flatten() can leave a page's annotation list pointing at removed field objects; drop those dangling links
+    for (const page of doc.getPages()) {
+      const annots = page.node.Annots();
+      if (annots) for (let i = annots.size() - 1; i >= 0; i--) { const a = annots.get(i); if (a instanceof PDFLib.PDFRef && !doc.context.lookup(a)) annots.remove(i); }
+    }
+  }
   if (extra) await extra(doc);
   return doc.save();
 }
