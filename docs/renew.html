@@ -1520,6 +1520,9 @@ function renderList() {
     head.append(h('small', {}, [v.apt && 'Apt ' + v.apt, v.tenants].filter(Boolean).join(' · ') || 'apartment not read'));
     const nums = h('div', { class: 'lnums' },
       h('div', {}, `Legal ${m(v.legal)} · Pref ${m(v.pref)} · Deposit ${m(v.deposit)} · Term ${v.curTerm ? v.curTerm + (v.curTerm === '1' ? ' year' : ' years') : 'not marked'}`),
+      // term not marked: the RTP-8's legal rent for each term, so the row shows what picking will give
+      !v.curTerm && L.info.choices && (L.info.choices[1].legal || L.info.choices[2].legal)
+        ? h('div', {}, `RTP-8 legal rent: ${L.info.choices[1].legal ? usd(L.info.choices[1].legal) : '?'} (1-yr) / ${L.info.choices[2].legal ? usd(L.info.choices[2].legal) : '?'} (2-yr): pick the term`) : null,
       ok ? h('div', {}, `New legal ${usd(r.new1)} (1-yr) / ${usd(r.new2)} (2-yr)` + (r.hasPref ? ` · New pref ${usd(r.p1)} / ${usd(r.p2)}` : '') + ` · Add. deposit ${r.add1 == null ? '—' : usd(r.add1) + ' / ' + usd(r.add2)}`) : null);
     const warns = [...s.notes.filter(n => /reader|unclear|blank/i.test(n)).map(n => 'Scan reader: ' + n), ...r.errors];
     if (!v.curTerm && !r.errors.some(e => /term/.test(e))) warns.push('Term not marked.');
