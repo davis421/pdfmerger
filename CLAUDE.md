@@ -23,13 +23,18 @@ explain changes in plain language.
 - Images: EXIF orientation is applied, plus a manual `turn`. Pages are US Letter with an 18pt margin.
 
 ## RS Renewal Forms (`src/renew.html`)
+- Batch (Dec 8 2026): every dropped PDF is its own lease in `LEASES` ({docs, V, SRC, CONF, info}). `use(L)` points the
+  working globals (docs, V, SRC, CONF, suggestInfo) at one lease; `leaseState` computes a row without changing the active
+  one; `renderList` draws the list and the download button; `openLease` puts a lease in the editor. Download loops over
+  ready leases, one packet each. Never merge leases. A lease is ready only with no `compute()` errors, and compute()
+  now requires a term (marked, or picked by a person with the term buttons/select).
 - The public page is back (Dec 8 2026), linked from the merger as "RS renewal forms". One step: drop the current signed lease
   → `readDoc` reads it (pdf.js field values, or text by position on the blank RTP-8 for older/flattened copies) → `suggest`
   picks values → "Check these lines" (`MAIN_ROWS`; extra form details in `MORE_ROWS` under a <details>) → one PDF from
   `makePacket`: RTP-8, the same RTP-8 again, PREF rider pages (`addPrefPages`, drawn with pdf-lib, only with a pref), DHCR
   rider; forms flattened. Name `{bldg}-{apt} RS Lease Renewal + DHCR[ + PREF] _{year of current lease end}_.pdf` (matches
   the office's 226-1C / 864-1A files). No approve buttons; download is blocked only by `compute()` errors (legal rent or
-  lease end blank, bad amounts, bad step). Early/late/past service dates are warnings.
+  lease end blank, term not marked/picked, bad amounts, bad step). Early/late/past service dates are warnings.
 - New rents are never typed: only current values are editable, and `compute()` always applies the RGB %.
   Additional deposit = new rent the tenant pays (p1/p2: pref if any, else legal) minus deposit held, min 0, per column
   (coordinator/Davis, Dec 8 2026; HSTPA caps a deposit at one month's rent). Never write 0.00 when the deposit is short;
@@ -39,7 +44,9 @@ explain changes in plain language.
 - Scan reader: `READER_URL` (from `apps-script/reader-url.txt` via build.ps1) is a Google Apps Script web app
   (`apps-script/RenewalReader.gs`, project "Renewal reader (pdf site)", davis@cityskyline.nyc, Execute as me, Anyone).
   It holds the xAI key in Script Properties (XAI_API_KEY) — NEVER put a key in this repo or page. Fixed prompt, grok-4.7,
-  /v1/responses, store false, 60 calls/day (GET on the URL returns today's count). `askReader` counts calls in
+  /v1/responses, store false, reasoning effort low (same readings, ~20 s instead of 60-120 s), 60 calls/day (GET on the
+  URL returns today's count). The page aborts after `READER_LIMIT` (110 s) and shows seconds while waiting; a "reads today"
+  error sets `AI.full` so the rest of a batch isn't sent. Pictures are grayscale, longest side 1400 px, JPEG 0.75. `askReader` counts calls in
   `window.__renew.AI.calls`; a digital file must leave it at 0. `fromReader` keeps a model dollar only if it is in that
   page's own OCR words (any confidence) and the RTP-8 sums agree. If the reader fails, the page's own OCR reading is used.
   After editing the .gs, paste it into the project and Deploy > Manage deployments > edit > New version (same URL).

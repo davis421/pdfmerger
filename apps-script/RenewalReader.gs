@@ -7,6 +7,7 @@
 //   It is never in this file, in git, or in the web page.
 // - The prompt and the model are fixed here, so the web app can't be used to ask Grok anything else.
 // - At most 4 pictures per call, 2 MB each, and DAILY_CAP calls a day (CALLS_<date> property counts them).
+// - Reasoning effort is low: same readings on the 226-1B test (12/08/2026), about 18 s instead of 60-120 s.
 // - The model only reads. The page checks every dollar against its own OCR and does the rent math itself.
 //
 // Deploy: Deploy > New deployment > Web app, Execute as: Me, Who has access: Anyone. The page POSTs text/plain JSON.
@@ -104,7 +105,7 @@ function doPost(e) {
     var res = UrlFetchApp.fetch(XAI_URL, {
       method: 'post', contentType: 'application/json', muteHttpExceptions: true,
       headers: { Authorization: 'Bearer ' + key },
-      payload: JSON.stringify({ model: XAI_MODEL, input: [{ role: 'user', content: content }], store: false })
+      payload: JSON.stringify({ model: XAI_MODEL, input: [{ role: 'user', content: content }], store: false, reasoning: { effort: 'low' } })
     });
     if (res.getResponseCode() !== 200) return reply_({ ok: false, error: 'The reader service answered ' + res.getResponseCode() + '.' });
     var out = JSON.parse(res.getContentText()), text = out.output_text || '';

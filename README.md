@@ -21,15 +21,21 @@ reports, bank statements) into one PDF, grouped by tenant and in a standard orde
 Live at https://pdf.cityskyline.nyc/renew.html (linked from the merger page as "RS renewal forms").
 It reads a current signed lease and downloads ONE next-term renewal packet.
 
-1. Drop the current signed lease (one PDF). A signed 2-page RTP-8 scan is enough; a full airSlate packet works too.
+1. Drop the current signed lease (one PDF per lease). A signed 2-page RTP-8 scan is enough; a full airSlate packet works
+   too. Drop many at once for a batch: each PDF stays its own lease in the **Leases** list (apartment, tenant, rents,
+   deposit, term, both new rents, and what is missing). **Check / fix** opens that lease's lines below the list; a change
+   there only changes that lease.
 2. The page reads the tenant, apartment, street, owner, lease start and end, the term the tenant signed (1 or 2 years),
    legal rent, preferential rent, deposit and sprinkler answer, and works out next term with the RGB table.
 3. Glance at the lines under **Check these lines**: tenant, apt, lease end, current legal, current pref, deposit, the RGB
    order and its two percents, both new legal rents, both new prefs, and the additional deposit. Type over a wrong line.
    New rents can't be typed: change the current rent and they are worked out again from the RGB table.
-   An unsigned offer doesn't mark the term: pick it, and the lease end and rents fill in. The term is never guessed.
+   An unsigned offer doesn't mark the term: the page shows each term's lease end and legal rent from the RTP-8, with a
+   button for each. Pick the one the tenant signed, and the lease end and rents fill in. The term is never guessed, and
+   a lease with no term picked is not ready.
 4. The service date is today; change it if needed. A late or early offer gets a warning but can still be downloaded.
-5. Click **Download the packet**. If the legal rent or the lease end is blank, there is no download.
+5. Click **Download the packet** (or **Download N ready packets** for a batch): one packet PDF per ready lease. A lease
+   with no legal rent, no lease end, or no term is skipped and stays on screen with the reason.
 
 The packet is one PDF, in this order: the filled RTP-8, the same RTP-8 again, the preferential rent rider (only when there
 is a preferential rent), and the filled DHCR rider. It is named like the office's files:
@@ -46,10 +52,12 @@ minus the deposit held, or 0 if the deposit already covers it, for each column.
 For a scan (pages with no text), the page first reads it with its built-in OCR, then sends only the pictures of the
 form pages (RTP-8 front, and the PREF rider page or DHCR rider value page if the file has them; at most 4) to the office's
 reader: a Google Apps Script web app (master copy `apps-script/RenewalReader.gs`, project "Renewal reader (pdf site)" in
-davis@cityskyline.nyc's Apps Script) that asks xAI's grok-4.7 to read the values. The model does no math. Every dollar it
+davis@cityskyline.nyc's Apps Script) that asks xAI's grok-4.7 (reasoning effort low: about 20 seconds) to read the values.
+The page shows the seconds while it waits and stops waiting after 2 minutes, then uses its own reading of the scan. The model does no math. Every dollar it
 returns must also appear in this page's own OCR of that page (and the RTP-8's sums must add up), or that line stays blank.
 The xAI key is only in that script's Script Properties (copied from the office PC's `XAI_API_KEY` machine variable). It is
-NOT in this page, this repo or the sheet. The script only runs its own fixed prompt and stops after 60 reads a day.
+NOT in this page, this repo or the sheet. The script only runs its own fixed prompt and stops after 60 reads a day. When it is full, the page stops calling it for
+the rest of the batch and marks those scans "the office reader is full for today": type them, or try tomorrow.
 Its address is in `apps-script/reader-url.txt`; `build.ps1` puts it in the page.
 
 **Built-in OCR.** A page with no text (a scanned picture) is also read by an OCR engine built into the page. It lines the scan up with the blank DHCR form and reads the boxes. Printed type reads well. Handwriting often

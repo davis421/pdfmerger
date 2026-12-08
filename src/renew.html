@@ -85,6 +85,17 @@ button,select,input{font:inherit;color:inherit}
 .msg.warn{color:var(--warn);background:var(--warn-bg);border-color:var(--warn-line)}
 .pad{height:14px}
 .arow.calc{background:var(--soft)}
+.lrow{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.6fr) minmax(0,1fr) auto;gap:12px;align-items:start;padding:11px 14px;border-top:1px solid var(--line);font-size:13px}
+.lrow:first-child{border-top:0}
+.lrow.ready{background:var(--ok-bg)}
+.lrow.cur{box-shadow:inset 3px 0 0 var(--accent)}
+.lname b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lname small,.lstat small{display:block;color:var(--muted);font-size:12px}
+.lnums{font-variant-numeric:tabular-nums}
+.lstat{font-weight:600}
+.lstat.ok{color:var(--ok)}
+.lstat.err{color:var(--err)}
+.lstat.err small{color:var(--err);font-weight:400}
 .arow{grid-template-columns:200px minmax(0,1fr)}
 .more{border-top:1px solid var(--line);margin-top:10px}
 .more summary{cursor:pointer;padding:12px 14px;font-size:13px;font-weight:600;color:var(--muted)}
@@ -106,6 +117,7 @@ button:disabled{opacity:.35;cursor:default}
 @media (max-width:640px){
   .private{display:none}
   .arow{grid-template-columns:minmax(0,1fr)}
+  .lrow{grid-template-columns:minmax(0,1fr)}
   .alabel{grid-column:1/-1;padding-top:0}
   .bar button{flex:1}
 }
@@ -130,17 +142,22 @@ button:disabled{opacity:.35;cursor:default}
     <div class="cbody">
       <div id="drop" tabindex="0" role="button" aria-label="Add the current lease">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
-        <strong>Drop the current signed lease (one PDF)</strong>
-        <span>A signed 2-page RTP-8 scan is enough. A full airSlate renewal packet works too.</span>
+        <strong>Drop the current signed lease(s): one PDF per lease</strong>
+        <span>A signed 2-page RTP-8 scan is enough; a full airSlate packet works too. Drop many at once for a batch.</span>
       </div>
-      <input id="picker" type="file" multiple accept=".pdf,.docx,application/pdf" hidden>
-      <ul class="docs" id="docs"></ul>
+      <input id="picker" type="file" multiple accept=".pdf,application/pdf" hidden>
       <p class="help">A digital file is read in this browser. For a scan, only the form page pictures (RTP-8 front, and the PREF or DHCR rider value page) go to the office's reader, and every dollar it reads must also show up in this page's own reading of the scan, or the line stays blank.</p>
     </div>
   </section>
 
+  <section class="card" id="list" hidden>
+    <div class="chead"><span class="num">2</span><h2>Leases</h2><span class="meta">each one is its own packet</span></div>
+    <div id="leases"></div>
+  </section>
+
   <section class="card" id="suite" hidden>
-    <div class="chead"><span class="num">2</span><h2>Check these lines</h2><span class="meta">type over a wrong line</span></div>
+    <div class="chead"><span class="num">3</span><h2>Check these lines: <span id="editing"></span></h2><span class="meta">type over a wrong line</span></div>
+    <ul class="docs" id="docs" style="padding:0 14px"></ul>
     <div id="errors"></div>
     <div id="readrows"></div>
     <div id="warns"></div>
@@ -675,7 +692,7 @@ async function readPdf(bytes, say) {
         }
         if (pref && send.includes(pref)) labelText.pref = full(pref);
         if (rider && send.includes(rider)) labelText.rider = full(rider);
-        const notes = [], got = fromReader(await askReader(images), labelText, notes);
+        const notes = [], got = fromReader(await askReader(images, say), labelText, notes);
         for (const [kind, data] of Object.entries(got)) {
           if (!scanGroups.some(g => g.kind === kind)) continue;   // a digital part of the file keeps its own reading
           if (kind === 'pref') { const old = parts.find(x => x.kind === 'pref')?.data; if (old) for (const k of ['legal1', 'legal2', 'pref1', 'pref2']) data[k] ??= old[k]; }
@@ -685,7 +702,8 @@ async function readPdf(bytes, say) {
         }
         if (!got.rtp8 && fronts.length) for (const x of parts) x.data.readerNotes = ['The office reader found no RTP-8 values. Type them in.', ...notes];
       } catch (e) {
-        for (const x of parts) x.data.readerNotes = [`The office reader could not be used (${e.message}). The lines below are this page's own reading of the scan; type in what's missing.`];
+        for (const x of parts) x.data.readerNotes = [e.message === READER_FULL ? 'The office reader is full for today (60 scans). Type these lines from the lease, or try tomorrow.'
+          : `The office reader could not be used (${e.message}). The lines below are this page's own reading of the scan; type in what's missing.`];
       }
     }
     if (parts.length) return { parts };
@@ -744,14 +762,29 @@ async function readRider(g) {
 // must add up, or the line stays blank. The term is used only when Part B is clearly marked. AI.calls counts calls.
 const READER_URL = '/*@@READERURL@@*/';
 const AI = { calls: 0, last: null };
-async function askReader(images) {
+// The reader can take a minute or more. The row shows the seconds, and after READER_LIMIT the page stops waiting
+// and says so (the scan is then left to this page's own reading), so a scan never sits on "Sending…" forever.
+const READER_LIMIT = 110000;
+const READER_FULL = 'reader is full for today, type these or try tomorrow';
+async function askReader(images, say = () => {}) {
   if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(READER_URL)) throw new Error('the scan reader is not set up');
+  if (AI.full) throw new Error(READER_FULL);
   AI.calls++;
-  const res = await fetch(READER_URL, { method: 'POST', body: JSON.stringify({ images }), redirect: 'follow', credentials: 'omit' });
-  const out = await res.json();
-  AI.last = { ok: out.ok, model: out.model, error: out.error };
-  if (!out.ok) throw new Error(out.error || 'the scan reader failed');
-  return out.answer || {};
+  const ctl = new AbortController(), t0 = Date.now();
+  const timer = setTimeout(() => ctl.abort(), READER_LIMIT);
+  const tick = setInterval(() => say(`Waiting for the office reader… ${Math.round((Date.now() - t0) / 1000)} s (it gives up after 2 minutes)`), 1000);
+  try {
+    const res = await fetch(READER_URL, { method: 'POST', body: JSON.stringify({ images }), redirect: 'follow', credentials: 'omit', signal: ctl.signal });
+    const out = await res.json();
+    AI.last = { ok: out.ok, model: out.model, error: out.error, seconds: Math.round((Date.now() - t0) / 1000) };
+    if (!out.ok && /reads today/.test(out.error || '')) { AI.full = true; throw new Error(READER_FULL); }
+    if (!out.ok) throw new Error(out.error || 'the scan reader failed');
+    return out.answer || {};
+  } catch (e) {
+    if (e.name === 'AbortError') { AI.last = { ok: false, error: 'timeout' }; throw new Error('the office reader took more than 2 minutes, so the page stopped waiting'); }
+    AI.last ??= { ok: false, error: String(e.message || e) };
+    throw e;
+  } finally { clearTimeout(timer); clearInterval(tick); }
 }
 const RD_MONEY = ['colB_legal_rent', 'colC_amount_1yr', 'colC_amount_2yr', 'colD_1yr', 'colD_2yr', 'colE_1yr', 'colE_2yr',
   'colF_new_legal_1yr', 'colF_new_legal_2yr', 'current_deposit', 'additional_deposit_1yr', 'additional_deposit_2yr',
@@ -844,9 +877,12 @@ function fromReader(ans, labelText, notes) {
   return out;
 }
 // Picture of one scanned page, turned the way the OCR read it, as a JPEG data URL (about 1500 x 2000 pixels)
+// A smaller grayscale picture (longest side 1400 px) keeps the call quick; the form's print is still clear at that size.
 async function pageJpeg(p) {
-  const r = await renderPage(p.page, p.rot || 0);
-  return r.c.toDataURL('image/jpeg', 0.82);
+  const r = await renderPage(p.page, p.rot || 0), k = Math.min(1, 1400 / Math.max(r.W, r.H));
+  const c = document.createElement('canvas'); c.width = Math.round(r.W * k); c.height = Math.round(r.H * k);
+  const ctx = c.getContext('2d'); ctx.filter = 'grayscale(1)'; ctx.drawImage(r.c, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.75);
 }
 async function readDoc(file, say = () => {}) {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -861,7 +897,7 @@ async function readDoc(file, say = () => {}) {
 // ---------- suggestions: what the forms say, earlier sources win, disagreements flagged ----------
 const KINDS = { rtp8: 'RTP-8', rider: 'DHCR rider', pref: 'PREF rider' };
 let docs = [];
-const V = {}, SRC = {}, CONF = {};   // value, where it came from, and any disagreement, per key
+let V = {}, SRC = {}, CONF = {};   // the ACTIVE lease's value, where it came from, and any disagreement, per key (see use())
 function suggest() {
   const get = k => docs.find(d => d.kind === k)?.data;
   const r8 = get('rtp8'), rd = get('rider'), pf = get('pref');
@@ -904,7 +940,10 @@ function suggest() {
   V.serve = isoOf(todayUTC()); V.newTerm = '';
   V.stepTerm = ''; V.stepMonths = ''; V.stepPct = ''; V.stepOrder = null;   // second step: filled from the RGB order in compute()
   const ends = [r8, pf, rd].find(d => d?.end1 && d?.end2);
-  return { stepped: pf?.stepped, needTerm: !term && !!(r8 || pf), ends: !term && ends ? [ends.end1, ends.end2] : null, nameHint,
+  // with no term marked: what each term would give, from the RTP-8 (or PREF rider), for the person to pick from
+  const opt = t => ({ end: r8?.['end' + t] || pf?.['end' + t] || rd?.['end' + t] || null, legal: r8?.['legal' + t] || pf?.['legal' + t] || null, pref: r8?.['pref' + t] || pf?.['pref' + t] || null });
+  const choices = !term && (r8 || pf) ? { 1: opt(1), 2: opt(2) } : null;
+  return { stepped: pf?.stepped, needTerm: !term && !!(r8 || pf), ends: !term && ends ? [ends.end1, ends.end2] : null, nameHint, choices,
     prefMarked: !!r8?.prefMarked, scanned: docs.some(d => /read from a scan/.test(d.data?.note || '')),
     readerNotes: [...new Set(docs.flatMap(d => d.data?.readerNotes || []))] };
 }
@@ -918,6 +957,7 @@ function compute() {
   const serve = day(V.serve) ?? today;
   if (!V.leaseEnd) errors.push('The current lease end date is missing.');
   if (!legal) errors.push('The current legal regulated rent is missing.');
+  if (!V.curTerm) errors.push('The term the tenant signed isn\'t marked. Pick 1 year or 2 years under Current lease.');
   if (serve < today) warns.push(`The service date (${mdy(serve)}) is before today. Offers are dated the day they're served or later.`);
   if (errors.length) return { errors, warns };
 
@@ -1057,20 +1097,28 @@ function update() {
     for (const k of keys) if (CONF[k]) R.notes.append(h('div', { class: 'note warn' }, `The files disagree: ${CONF[k]}. Check the signed lease.`));
     const missing = (row.need || []).filter(k => !String(V[k] ?? '').trim());
     R.el.querySelectorAll('.ed').forEach(ed => ed.classList.toggle('missing', missing.includes(ed.querySelector('[data-key]')?.dataset.key)));
-    if (missing.length) R.notes.append(h('div', { class: 'note err' }, 'Not found in the file. Type it in.'));
+    const ch = !V.curTerm && suggestInfo.choices, both = k => ch && (ch[1][k] || ch[2][k]);
+    const byTerm = missing.length && missing.every(k => k === 'leaseEnd' && both('end') || k === 'legal' && both('legal'));
+    if (byTerm) R.notes.append(h('div', { class: 'note warn' }, row.id === 'legal'
+      ? `The RTP-8 has a legal rent for each term: 1-year ${ch[1].legal ? usd(ch[1].legal) : '(blank)'}, 2-year ${ch[2].legal ? usd(ch[2].legal) : '(blank)'}. Pick the term the tenant signed (Current lease, above).`
+      : 'Fills in when the term is picked.'));
+    else if (missing.length) R.notes.append(h('div', { class: 'note err' }, 'Not found in the file. Type it in.'));
     if (row.id === 'pref' && suggestInfo.stepped) R.notes.append(h('div', { class: 'note warn' }, 'The PREF rider has stepped amounts. Enter the current preferential rent.'));
     if (row.id === 'pref' && suggestInfo.prefMarked && !V.pref) R.notes.append(h('div', { class: 'note warn' }, 'The RTP-8 marks a preferential rent (Column F or item 5), but no amount was read. Check the lease and type it in.'));
     if ((row.id === 'pref' || row.id === 'deposit') && suggestInfo.scanned && !V[row.id] && !(row.id === 'pref' && suggestInfo.prefMarked))
       R.notes.append(h('div', { class: 'note warn' }, 'Blank, but this was read from a scan: an amount that can\'t be read for sure is left blank. Check the lease.'));
-    if (row.id === 'lease' && !V.curTerm) R.notes.append(h('div', { class: 'note warn' }, 'The file doesn\'t show which term the tenant chose' +
-      (suggestInfo.ends ? ` (1 year ends ${mdy(suggestInfo.ends[0])}, 2 years end ${mdy(suggestInfo.ends[1])})` : '') +
-      (suggestInfo.nameHint ? `; the date in the file name is the ${suggestInfo.nameHint}-year end date` : '') + '. Pick it from the signed lease so the lease end and rents line up.'));
+    if (row.id === 'lease' && !V.curTerm) {
+      const pickBtn = t => { const o = ch && ch[t]; return h('button', { type: 'button', onclick: () => { const sel = document.querySelector('[data-key="curTerm"]'); sel.value = String(t); sel.dispatchEvent(new Event('change')); } },
+        (t === 1 ? '1 year' : '2 years') + (o ? `: ends ${o.end ? mdy(o.end) : '?'}, legal ${o.legal ? usd(o.legal) : '?'}` + (o.pref ? `, pref ${usd(o.pref)}` : '') : '')); };
+      R.notes.append(h('div', { class: 'note warn' }, 'This file doesn\'t mark which term the tenant signed (an unsigned offer, or Part B left blank). It is not guessed. Check the signed lease, then pick:' +
+        (suggestInfo.nameHint ? ` (the date in the file name is the ${suggestInfo.nameHint}-year end date)` : ''),
+        h('div', { class: 'eds', style: 'margin-top:6px' }, pickBtn(1), pickBtn(2))));
+    }
   }
   $('#errors').replaceChildren(...r.errors.map(e => h('div', { class: 'msg err' }, e)));
   $('#warns').replaceChildren(...(r.warns || []).map(w => h('div', { class: 'msg warn' }, w)),
     ...(suggestInfo.readerNotes || []).map(w => h('div', { class: 'msg warn' }, 'Scan reader: ' + w)));
-  $('#dl').disabled = !!r.errors.length;
-  $('#barinfo').textContent = r.errors.length ? 'Fill in the lines in red.' : `Ready: ${r.fileName}`;
+  renderList();
 }
 // When the current term is picked, re-derive the term-dependent lines
 let suggestInfo = {};
@@ -1095,31 +1143,76 @@ function buildSuite() {
   update();
 }
 
-// ---------- files in ----------
+// ---------- files in: every PDF is its own lease ----------
+// Each lease keeps its own forms (docs), values (V), sources (SRC), disagreements (CONF) and reading notes (info).
+// use(L) points the page's working variables at one lease; the editor below the list always shows the active lease.
+const LEASES = [];
+let active = null, leaseSeq = 0;
+function use(L) { active = L; docs = L ? L.docs : []; V = L ? L.V : {}; SRC = L ? L.SRC : {}; CONF = L ? L.CONF : {}; suggestInfo = L ? L.info : {}; }
+// a lease's state for the list, worked out without disturbing the active one
+function leaseState(L) {
+  if (L.reading) return { reading: true };
+  if (L.error) return { error: L.error };
+  const keep = active;
+  use(L);
+  const r = compute(), s = { r, V: { ...V }, notes: [...(suggestInfo.readerNotes || [])] };
+  use(keep);
+  return s;
+}
 function showDocs() {
   const have = k => docs.find(d => d.kind === k);
-  const rows = Object.entries(KINDS).map(([k, label]) => {
+  $('#docs').replaceChildren(...Object.entries(KINDS).map(([k, label]) => {
     const d = have(k);
-    return h('li', {}, h('span', { class: 'kind' + (d ? '' : ' miss') }, d ? '✓ ' + label : label), d ? h('b', { title: d.name }, d.name) : null, h('span', { class: 'what' }, d ? d.data.note : 'not in this file (not needed)'));
-  });
-  for (const d of docs.filter(d => d.error || d.reading)) rows.push(h('li', {}, h('span', { class: 'kind miss' }, d.reading ? 'Reading…' : '✗'), h('b', { title: d.name }, d.name), h('span', { class: 'what' + (d.error ? ' err' : '') }, d.error || d.what || '')));
-  $('#docs').replaceChildren(...rows);
-  $('#clear').hidden = !docs.length;
+    return h('li', {}, h('span', { class: 'kind' + (d ? '' : ' miss') }, d ? '✓ ' + label : label), h('span', { class: 'what' }, d ? d.data.note : 'not in this file (not needed)'));
+  }));
+}
+function renderList() {
+  const states = LEASES.map(L => [L, leaseState(L)]);
+  $('#leases').replaceChildren(...states.map(([L, s]) => {
+    const head = h('div', { class: 'lname' }, h('b', { title: L.name }, L.name));
+    if (s.reading) return h('div', { class: 'lrow wait' }, head, h('div', { class: 'lstat' }, 'Reading… ' + (L.what || '')));
+    if (s.error) return h('div', { class: 'lrow bad' }, head, h('div', { class: 'lstat err' }, s.error));
+    const { r, V: v } = s, ok = !r.errors.length, m = x => x ? '$' + x : '—';
+    head.append(h('small', {}, [v.apt && 'Apt ' + v.apt, v.tenants].filter(Boolean).join(' · ') || 'apartment not read'));
+    const nums = h('div', { class: 'lnums' },
+      h('div', {}, `Legal ${m(v.legal)} · Pref ${m(v.pref)} · Deposit ${m(v.deposit)} · Term ${v.curTerm ? v.curTerm + (v.curTerm === '1' ? ' year' : ' years') : 'not marked'}`),
+      ok ? h('div', {}, `New legal ${usd(r.new1)} (1-yr) / ${usd(r.new2)} (2-yr)` + (r.hasPref ? ` · New pref ${usd(r.p1)} / ${usd(r.p2)}` : '') + ` · Add. deposit ${r.add1 == null ? '—' : usd(r.add1) + ' / ' + usd(r.add2)}`) : null);
+    const warns = [...s.notes.filter(n => /reader|unclear|blank/i.test(n)).map(n => 'Scan reader: ' + n), ...r.errors];
+    if (!v.curTerm && !r.errors.some(e => /term/.test(e))) warns.push('Term not marked.');
+    const stat = h('div', { class: 'lstat' + (ok ? ' ok' : ' err') }, ok ? '✓ Ready' : 'Not ready', ...warns.slice(0, 4).map(w => h('small', {}, w)));
+    const btn = h('button', { type: 'button', onclick: () => openLease(L) }, L === active ? 'Editing below' : 'Check / fix');
+    return h('div', { class: 'lrow' + (ok ? ' ready' : '') + (L === active ? ' cur' : '') }, head, nums, stat, btn);
+  }));
+  $('#list').hidden = !LEASES.length;
+  $('#clear').hidden = !LEASES.length;
+  const ready = states.filter(([, s]) => s.r && !s.r.errors.length).length, reading = states.filter(([, s]) => s.reading).length;
+  $('#dl').disabled = !ready;
+  $('#dl').textContent = ready > 1 ? `Download ${ready} ready packets` : 'Download the packet';
+  $('#barinfo').textContent = !LEASES.length ? 'Drop the current signed lease(s) to start.'
+    : `${LEASES.length} lease${LEASES.length > 1 ? 's' : ''}: ${ready} ready` + (reading ? `, ${reading} reading` : '') + (LEASES.length - ready - reading ? `, ${LEASES.length - ready - reading} not ready (skipped by Download)` : '') + '.';
+}
+function openLease(L) {
+  if (L.reading || L.error) return;
+  use(L);
+  $('#editing').textContent = L.name;
+  showDocs(); buildSuite(); renderList();
+  $('#suite').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 async function addDocs(files) {
-  for (const file of files) {
-    const d = { name: file.name, reading: true };
-    docs.push(d); showDocs();
+  const mine = [...files].map(file => ({ id: ++leaseSeq, name: file.name, file, reading: true, docs: [], V: {}, SRC: {}, CONF: {}, info: {} }));
+  LEASES.push(...mine); renderList();
+  for (const L of mine) {
     let res;
-    try { res = await readDoc(file, msg => { d.what = msg; showDocs(); }); } catch (e) { res = { error: 'Couldn\'t read this file: ' + e.message }; }
-    d.reading = false;
-    if (res.parts?.length) {   // one file can hold all three forms
-      const parts = res.parts.map(p => ({ name: file.name, kind: p.kind, data: p.data }));
-      docs = docs.flatMap(x => x === d ? parts : parts.some(p => p.kind === x.kind) ? [] : [x]);   // newest file of each kind wins
-    } else d.error = res.error;
-    showDocs();
+    try { res = await readDoc(L.file, msg => { L.what = msg; renderList(); }); } catch (e) { res = { error: 'Couldn\'t read this file: ' + e.message }; }
+    L.reading = false; delete L.file;
+    if (res.parts?.length) {
+      L.docs = res.parts.map(p => ({ name: L.name, kind: p.kind, data: p.data }));
+      const keep = active;
+      use(L); L.info = suggest(); use(keep);
+      if (!active) openLease(L);
+    } else L.error = res.error;
+    renderList();
   }
-  if (docs.some(d => d.kind)) { suggestInfo = suggest(); buildSuite(); }
 }
 const drop = $('#drop'), picker = $('#picker');
 drop.addEventListener('click', () => picker.click());
@@ -1128,7 +1221,8 @@ picker.addEventListener('change', () => { addDocs([...picker.files]); picker.val
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); addDocs([...e.dataTransfer.files]); });
-$('#clear').addEventListener('click', () => { docs = []; showDocs(); $('#suite').hidden = true; $('#dl').disabled = true; $('#barinfo').textContent = 'Drop the current signed lease to start.'; $('#status').textContent = ''; });
+$('#clear').addEventListener('click', () => { if (LEASES.some(L => L.reading)) return; LEASES.length = 0; use(null); $('#suite').hidden = true; $('#status').textContent = ''; renderList(); });
+
 
 // ---------- files out ----------
 async function fillPdf(b64, values, extra, flat = false) {
@@ -1347,15 +1441,25 @@ function download(blob, name) {
 }
 $('#dl').addEventListener('click', async () => {
   const st = $('#status'); st.className = ''; st.textContent = 'Filling forms…';
+  const keep = active, done = [], skipped = [];
   try {
-    const [blob, name] = await makePacket();
-    download(blob, name);
-    st.textContent = 'Downloaded ' + name + (current.hasPref ? '' : ' (no PREF rider, since there\'s no preferential rent)') + '. Check it, then save it in the building\'s renewals folder.';
-  } catch (e) { st.className = 'err'; st.textContent = e.message; }
+    for (const L of LEASES) {
+      if (L.reading || L.error) { skipped.push(L.name); continue; }
+      use(L);
+      if (compute().errors.length) { skipped.push(L.name); continue; }
+      st.textContent = `Filling forms… ${L.name}`;
+      const [blob, name] = await makePacket();
+      download(blob, name); done.push(name);
+      await new Promise(ok => setTimeout(ok, 700));   // the browser takes several downloads better one at a time
+    }
+    use(keep);
+    st.textContent = `Downloaded ${done.length} packet${done.length === 1 ? '' : 's'}: ${done.join(', ')}.` + (skipped.length ? ` Not ready, skipped: ${skipped.join(', ')}.` : '') + ' Check them, then save each in its building\'s renewals folder.';
+    return;
+  } catch (e) { use(keep); st.className = 'err'; st.textContent = e.message; }
 });
 
-showDocs();
-window.__renew = { addDocs, compute, makePacket, V, AI, READER_URL, rtp8Values, riderValues, fillPdf, prefDocx, FORMS, docs: () => docs, update, OCR, readDoc };   // for testing from the console
+renderList();
+window.__renew = { addDocs, compute, makePacket, get V() { return V; }, leases: () => LEASES, use, openLease, AI, READER_URL, rtp8Values, riderValues, fillPdf, prefDocx, FORMS, docs: () => docs, update, OCR, readDoc };   // for testing from the console
 </script>
 </body>
 </html>
