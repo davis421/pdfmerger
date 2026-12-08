@@ -4,7 +4,8 @@ Combines tenant application documents (ID photos, City Skyline application repor
 reports, bank statements) into one PDF, grouped by tenant and in a standard order.
 
 - Live site: https://pdf.cityskyline.nyc (once hosting is set up)
-- Everything runs in the browser. Documents are never uploaded anywhere.
+- The merger runs entirely in the browser. Documents are never uploaded anywhere. (The renewal page sends only a
+  scan's form page pictures to the office reader; see below.)
 - The built page is a single self-contained file, so it also works saved locally or emailed.
 
 ## Using it
@@ -15,41 +16,58 @@ reports, bank statements) into one PDF, grouped by tenant and in a standard orde
 3. Click **Preview pages** to see every page in final order; drag, rotate or remove pages.
 4. Name the file and click **Download PDF**.
 
-## RS Renewal Forms (renew.html): turned off
+## RS Renewal Forms (renew.html)
 
-**The public renewal page is off (December 2026). Staff should not use it.** The site's `/renew.html` now only
-says so, and the merger page no longer links to it. `src/renew.html` stays in this repo: it holds the RGB rent
-table and the form filler that the renewal reader on the office PC uses. The notes below describe that code.
+Live at https://pdf.cityskyline.nyc/renew.html (linked from the merger page as "RS renewal forms").
+It reads a current signed lease and downloads ONE next-term renewal packet.
 
-Makes next term's DHCR renewal lease form (RTP-8), lease rider (RA-LR1, Section 2) and preferential
-rent rider for a rent-stabilized apartment. Nothing is uploaded or saved.
+1. Drop the current signed lease (one PDF). A signed 2-page RTP-8 scan is enough; a full airSlate packet works too.
+2. The page reads the tenant, apartment, street, owner, lease start and end, the term the tenant signed (1 or 2 years),
+   legal rent, preferential rent, deposit and sprinkler answer, and works out next term with the RGB table.
+3. Glance at the lines under **Check these lines**: tenant, apt, lease end, current legal, current pref, deposit, the RGB
+   order and its two percents, both new legal rents, both new prefs, and the additional deposit. Type over a wrong line.
+   New rents can't be typed: change the current rent and they are worked out again from the RGB table.
+   An unsigned offer doesn't mark the term: pick it, and the lease end and rents fill in. The term is never guessed.
+4. The service date is today; change it if needed. A late or early offer gets a warning but can still be downloaded.
+5. Click **Download the packet**. If the legal rent or the lease end is blank, there is no download.
 
-1. Drop the current lease: one PDF is enough. The airSlate renewal packet (RTP-8 copies, PREF rider, DHCR rider)
-   is read in one go, and so is a scan of it. The three forms can also be dropped as separate files (PDF or Word).
-2. The page reads the tenant, address, owner, lease dates, legal rent, preferential rent, deposit and
-   sprinkler answer from them, works out next term with the RGB rates, and lists each item.
-   Where the files disagree it says so. An unsigned packet doesn't say whether the tenant took 1 or 2 years:
-   pick the term under **Current lease** and the lease end (and the rents, if they differ by term) fill in.
-3. Check each item and click **Approve** (edit it first if it's wrong). Changing anything unapproves it.
-4. When every item is approved, click **Download 3 files**.
+The packet is one PDF, in this order: the filled RTP-8, the same RTP-8 again, the preferential rent rider (only when there
+is a preferential rent), and the filled DHCR rider. It is named like the office's files:
+`226-1C RS Lease Renewal + DHCR _2026_.pdf`, or `864-1A RS Lease Renewal + DHCR + PREF _2026_.pdf` with a preferential rent
+(the year is the year the current lease ends). The forms are flattened, so to change something, fix it on the page and
+download again.
 
-**Scans.** A page with no text (a scanned picture) is read by an OCR engine that is built into the page, so nothing is
-uploaded. It lines the scan up with the blank DHCR form and reads the boxes. Printed type reads well. Handwriting often
+**The math.** The new lease starts the day after the current one ends; the RGB order whose dates hold that start is used.
+New legal = legal x (1 + RGB %), new preferential = pref x (1 + RGB %) capped at the new legal rent, to the cent (half up).
+Additional deposit = the new rent the tenant will pay (the preferential rent if there is one, otherwise the legal rent)
+minus the deposit held, or 0 if the deposit already covers it, for each column.
+
+**Scans and the office reader.** A digital file (an airSlate packet) is read entirely in the browser and never sent anywhere.
+For a scan (pages with no text), the page first reads it with its built-in OCR, then sends only the pictures of the
+form pages (RTP-8 front, and the PREF rider page or DHCR rider value page if the file has them; at most 4) to the office's
+reader: a Google Apps Script web app (master copy `apps-script/RenewalReader.gs`, project "Renewal reader (pdf site)" in
+davis@cityskyline.nyc's Apps Script) that asks xAI's grok-4.7 to read the values. The model does no math. Every dollar it
+returns must also appear in this page's own OCR of that page (and the RTP-8's sums must add up), or that line stays blank.
+The xAI key is only in that script's Script Properties (copied from the office PC's `XAI_API_KEY` machine variable). It is
+NOT in this page, this repo or the sheet. The script only runs its own fixed prompt and stops after 60 reads a day.
+Its address is in `apps-script/reader-url.txt`; `build.ps1` puts it in the page.
+
+**Built-in OCR.** A page with no text (a scanned picture) is also read by an OCR engine built into the page. It lines the scan up with the blank DHCR form and reads the boxes. Printed type reads well. Handwriting often
 doesn't: any dollar amount that isn't read cleanly (with cents) is left blank to type in, never guessed. A scan that never
 shows a form title (for example a 1-page signed lease) is left for typing in. Reading a scan takes about half a minute
 (a long scanned lease with the riders at the back can take a few minutes). The 2-page ScanSnap copies in the Leases
 folders are usually the signed RTP-8 itself, so they do give the tenant's term and some amounts. Free-market renewal
 letters are not rent-stabilized forms; the page says so and doesn't use them.
-The engine files are in `vendor/ocr/`; `build.ps1` no longer publishes them. They must never be loaded from the internet.
+The engine files are in `vendor/ocr/` and are inlined by `build.ps1`. They must never be loaded from the internet.
 
 The RGB rates are built into the page (`RGB` in `src/renew.html`). Each June, add the new order and
 rebuild. Until then, renewals starting after the last order are offered with the "rate unknown" box checked.
 
 **Second-step (split) increases.** Some orders raise the rent in two steps, such as Order #55's 2-year lease:
 2.75% for the first year, then 3.2% on top of the first-year rent. Add the step as the last entry of the order's
-row, e.g. `[2, 12, '3.2']` (2-year lease, after 12 months, 3.2%). The RGB rates item in the approval list fills
-it in automatically, and a step can also be added or changed there by hand. When there's a step:
-- The RTP-8 boxes show the first-step rents, and a signed addendum page listing both steps is added to the RS file.
+row, e.g. `[2, 12, '3.2']` (2-year lease, after 12 months, 3.2%). The page fills it in automatically from the order
+(under **More details**), and a step can also be added or changed there by hand. When there's a step:
+- The RTP-8 boxes show the first-step rents, and a signed addendum page listing both steps follows each RTP-8 copy.
 - The PREF rider states both amounts.
 - Next term, the page reads the second-step rent back as the current rent.
 The blank forms are DHCR's June 2026 versions; when DHCR revises a form, replace the file in
@@ -60,11 +78,12 @@ The blank forms are DHCR's June 2026 versions; when DHCR revises a form, replace
 | Path | What it is |
 |------|------------|
 | `src/app.html` | The app: HTML, CSS and JavaScript. Edit this. |
-| `src/renew.html` | RS Renewal Forms code (not published; the renewal reader on the office PC uses it). |
+| `src/renew.html` | RS Renewal Forms page (published as `docs/renew.html`; the renewal reader on the office PC also reads its RGB table). |
+| `apps-script/` | The office reader web app's code (`RenewalReader.gs`, no key in it) and its address (`reader-url.txt`). |
 | `vendor/forms/` | Blank DHCR RTP-8 and RA-LR1 (base64) and the PREF rider Word template. |
 | `vendor/` | pdf-lib 1.17.1 (MIT) and pdf.js 3.11.174 (Apache-2.0), from cdnjs. |
 | `vendor/ocr/` | Scan reading for the renewal page: tesseract.js 5.1.1 and tesseract.js-core 5.1.1 (`tesseract-core-simd-lstm.wasm.js` only), Apache-2.0, from npm; English data `eng.traineddata.gz` (4.0.0_best_int, the one tesseract.js 5 uses) from `@tesseract.js-data/eng` 1.0.0, as base64. |
-| `build.ps1` | Inlines `vendor/` into `src/app.html` and writes `docs/index.html`. |
+| `build.ps1` | Inlines `vendor/` into `src/app.html` and `src/renew.html` and writes `docs/index.html` and `docs/renew.html`. |
 | `docs/` | What GitHub Pages serves. `index.html` is generated, don't edit it by hand. `CNAME` holds the custom domain. |
 
 ## Making an update
