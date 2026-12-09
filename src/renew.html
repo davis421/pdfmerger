@@ -232,6 +232,13 @@ function addMonths(t, n) { const d = new Date(t); return Date.UTC(d.getUTCFullYe
 function mdy(t) { const d = new Date(t); return `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}/${d.getUTCFullYear()}`; }
 const isoOf = t => new Date(t).toISOString().slice(0, 10);
 function todayUTC() { const n = new Date(); return Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()); }
+// Drive folder code for the download name. A street that is not a current building keeps its street number.
+function bldgCode(street) {
+  const s = String(street || '').replace(/\./g, '').replace(/\s+/g, ' ').trim();
+  if (/^974\b/i.test(s) && /\b(nicholas|nick)\b/i.test(s)) return '974SN';
+  if (/^52[02]\b/.test(s) && /\b136(?:th)?\b/i.test(s)) return '520';
+  return (s.match(/^(\d+)/) || [])[1] || '';
+}
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 function parseDate(s) {
   s = String(s || '').trim();
@@ -1017,8 +1024,8 @@ function compute() {
   }
   if (!['Yes', 'No'].includes(V.spr)) warns.push('Sprinkler (item 10) isn\'t answered, so it will be left blank on the RTP-8.');
   // "226-1C RS Lease Renewal + DHCR _2026_.pdf", "864-1A RS Lease Renewal + DHCR + PREF _2026_.pdf": the office's files use the
-  // year the current lease ends (the year the new lease starts)
-  const bldg = (String(V.street).match(/^\s*(\d+)/) || [])[1];
+  // year the current lease ends (the year the new lease starts). 974 St Nicholas is folder 974SN; 522 W 136th is folder 520.
+  const bldg = bldgCode(V.street);
   const base = `${bldg ? bldg + '-' : ''}${V.apt || 'Apt'}`;
   const fileName = `${base} RS Lease Renewal + DHCR${hasPref ? ' + PREF' : ''} _${new Date(curEnd).getUTCFullYear()}_.pdf`;
   return { errors, warns, serve, curEnd, start, earliest, latest, end1, end2, ord, rateUnknown, legal, pref, hasPref, dep, hasDep,
