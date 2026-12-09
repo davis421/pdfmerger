@@ -1046,7 +1046,7 @@ async function readPdf(bytes, say) {
         }
         if (!got.rtp8 && fronts.length) for (const x of parts) x.data.readerNotes = ['The office reader found no RTP-8 values. Type them in.', ...notes];
       } catch (e) {
-        for (const x of parts) x.data.readerNotes = [e.message === READER_FULL ? 'The office reader is full for today (60 scans). Type these lines from the lease, or try tomorrow.'
+        for (const x of parts) x.data.readerNotes = [e.message === READER_FULL ? 'The office reader is full for today (100 scans). Type these lines from the lease, or try tomorrow.'
           : `The office reader could not be used (${e.message}). The lines below are this page's own reading of the scan; type in what's missing.`];
       }
     }

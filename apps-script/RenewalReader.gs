@@ -15,7 +15,7 @@
 
 var XAI_URL = 'https://api.x.ai/v1/responses';
 var XAI_MODEL = 'grok-4.7';
-var DAILY_CAP = 60;
+var DAILY_CAP = 100;
 var MAX_IMAGES = 4;
 var MAX_IMAGE_CHARS = 2800000;   // base64 characters (about 2 MB)
 

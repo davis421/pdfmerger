@@ -56,7 +56,7 @@ davis@cityskyline.nyc's Apps Script) that asks xAI's grok-4.7 (reasoning effort 
 The page shows the seconds while it waits and stops waiting after 2 minutes, then uses its own reading of the scan. The model does no math. Every dollar it
 returns must also appear in this page's own OCR of that page (and the RTP-8's sums must add up), or that line stays blank.
 The xAI key is only in that script's Script Properties (copied from the office PC's `XAI_API_KEY` machine variable). It is
-NOT in this page, this repo or the sheet. The script only runs its own fixed prompt and stops after 60 reads a day. When it is full, the page stops calling it for
+NOT in this page, this repo or the sheet. The script only runs its own fixed prompt and stops after 100 reads a day. When it is full, the page stops calling it for
 the rest of the batch and marks those scans "the office reader is full for today": type them, or try tomorrow.
 Its address is in `apps-script/reader-url.txt`; `build.ps1` puts it in the page.
 

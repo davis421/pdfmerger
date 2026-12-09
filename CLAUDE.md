@@ -44,7 +44,7 @@ explain changes in plain language.
 - Scan reader: `READER_URL` (from `apps-script/reader-url.txt` via build.ps1) is a Google Apps Script web app
   (`apps-script/RenewalReader.gs`, project "Renewal reader (pdf site)", davis@cityskyline.nyc, Execute as me, Anyone).
   It holds the xAI key in Script Properties (XAI_API_KEY) — NEVER put a key in this repo or page. Fixed prompt, grok-4.7,
-  /v1/responses, store false, reasoning effort low (same readings, ~20 s instead of 60-120 s), 60 calls/day (GET on the
+  /v1/responses, store false, reasoning effort low (same readings, ~20 s instead of 60-120 s), 100 calls/day (GET on the
   URL returns today's count). The page aborts after `READER_LIMIT` (110 s) and shows seconds while waiting; a "reads today"
   error sets `AI.full` so the rest of a batch isn't sent. Pictures are grayscale, longest side 1400 px, JPEG 0.75. `askReader` counts calls in
   `window.__renew.AI.calls`; a digital file must leave it at 0. `fromReader` keeps a model dollar only if it is in that
